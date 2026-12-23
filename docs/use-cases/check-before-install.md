@@ -74,3 +74,5 @@ npx ai-trust check @modelcontextprotocol/server-filesystem --no-scan
 ```
 
 See [Exit Codes](../commands.md#exit-codes) for the full list.
+
+A directory on disk is the exception. `ai-trust check <name> --scan-path <dir>` exits 0 after a finished scan whatever the verdict, so a warning or blocked directory does not fail the step on its exit code. Admit a directory only on a scored scan with a `safe` verdict, read from `--json`: [Gate on a directory scan](../commands.md#gate-on-a-directory-scan).
