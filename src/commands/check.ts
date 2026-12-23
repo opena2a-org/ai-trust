@@ -57,6 +57,7 @@ import { checkCitation } from "../utils/cli-prefix.js";
 import { packageTypeChoices, packageTypeProblem } from "../utils/package-type.js";
 import { shellArg } from "../utils/shell-arg.js";
 import { buildCheckJson } from "../output/check-json.js";
+import { isPolicyVerdict } from "../output/trust-gate.js";
 import { lstatSync } from "node:fs";
 import { createRequire } from "node:module";
 
@@ -890,12 +891,7 @@ function usageError(problem: string, json: boolean): void {
  * even though the package itself is out of ai-trust's scope.
  */
 function verdictOutcome(verdict?: string): CheckOutcome {
-  const policyFailure =
-    verdict === "blocked" ||
-    verdict === "warning" ||
-    verdict === "warnings" ||
-    verdict === "failed";
-  return policyFailure ? "policy-signal" : "ok";
+  return isPolicyVerdict(verdict) ? "policy-signal" : "ok";
 }
 
 /** The version or tag a `<name>@<version>` target gives, or undefined. */
