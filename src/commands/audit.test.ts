@@ -1211,6 +1211,57 @@ describe("audit command", () => {
     );
   });
 
+  // The row of a scanned miss read found: true while meta still counted it as
+  // not found.
+  it("--json counts in meta the packages --scan-missing scanned, as their rows do", async () => {
+    vi.mocked(parseDependencyFile).mockResolvedValue([
+      { name: "known-pkg" },
+      { name: "missed-pkg" },
+      { name: "unscannable-pkg" },
+    ]);
+    vi.mocked(RegistryClient).mockImplementation(function () {
+      return {
+        batchQuery: vi.fn().mockResolvedValue({
+          results: [
+            { name: "known-pkg", found: true, trustLevel: 3, verdict: "passed" },
+            { name: "missed-pkg", found: false, trustLevel: 0, verdict: "unknown" },
+            { name: "unscannable-pkg", found: false, trustLevel: 0, verdict: "unknown" },
+          ],
+          meta: { total: 3, found: 1, notFound: 2 },
+        }),
+      } as any;
+    });
+    vi.mocked(isHmaAvailable).mockResolvedValue(true);
+    vi.mocked(scanPackage).mockImplementation(async (name: string) => {
+      if (name === "unscannable-pkg") throw new Error("download failed");
+      return {
+        packageName: name,
+        scan: {
+          score: 100,
+          maxScore: 100,
+          findings: [],
+          projectType: "library",
+          timestamp: "2026-01-01T00:00:00Z",
+        },
+        trustScore: 1,
+        trustLevel: 3,
+        verdict: "passed",
+      };
+    });
+
+    await createProgram().parseAsync([
+      "node", "test", "--json", "audit", "package.json", "--scan-missing", "--no-contribute",
+    ]);
+
+    const printed = JSON.parse(String(consoleSpy.mock.calls[0][0]));
+    expect(printed.results).toMatchObject([
+      { name: "known-pkg", found: true },
+      { name: "missed-pkg", found: true, scanStatus: "local" },
+      { name: "unscannable-pkg", found: false },
+    ]);
+    expect(printed.meta).toEqual({ total: 3, found: 2, notFound: 1 });
+  });
+
   it("--scan-missing names the Node.js version, not a reinstall, when the scanner cannot load on this Node.js", async () => {
     const problem =
       "The hackmyagent version ai-trust pins loads an ES module with require(), which Node.js 20.18.3 does not do (ERR_REQUIRE_ESM). Run ai-trust on Node.js 20.19.0 or a later 20.x release, or on 22.12.0 or later.";

@@ -86,6 +86,8 @@ ai-trust audit package.json --min-trust 3                      # require a scan 
 ai-trust audit package.json --scan-missing --contribute        # scan unknown AI packages
 ```
 
+In `--json`, a package scanned locally is given as `"found": true` with `"scanStatus": "local"`, and `meta.found` and `meta.notFound` count the rows of `results`, that package among the found.
+
 `--min-trust` defaults to 2 (Listed), so a package that is listed but not yet scanned meets the threshold and exits 0. Pass `--min-trust 3` to fail the gate on any package without a HackMyAgent scan.
 
 Example output for the sample project in [`docs/demo/package.json`](demo/package.json) (five MCP packages, five libraries):
