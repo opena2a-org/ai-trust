@@ -43,7 +43,7 @@ npx ai-trust check @modelcontextprotocol/server-filesystem
 
 Without `--no-scan`, `check` downloads the package to a temporary directory and scans it with the bundled HackMyAgent. A general-purpose library gets an out-of-scope notice instead. Deep scans download [their model](docs/commands.md#local-scan-and-registry-lookup) from huggingface.co to `~/.nanomind/models` once; `--no-deep` does not.
 
-`check` exits 0 for a safe or out-of-scope package, 1 on an operational error, and 2 for a warning or blocked verdict or a package not found.
+`check` exits 0 for a safe or out-of-scope package, 1 on an operational error, 2 on warning, blocked or not found. `check --scan-path` [exits 0 on any verdict](docs/commands.md#gate-on-a-directory-scan).
 
 ## Gate a project's AI dependencies in CI
 

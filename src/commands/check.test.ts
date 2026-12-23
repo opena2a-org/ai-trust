@@ -4,6 +4,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { Command } from "commander";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -3333,6 +3334,192 @@ describe("documented exit codes match check outcomes", () => {
     const documented = documentedExitCodes().get("Local scan could not run");
     expect(documented, 'docs/commands.md exit-code table has no "Local scan could not run" row').toBeDefined();
     expect(process.exitCode).toBe(documented);
+  });
+
+  // check --scan-path exits 0 after a finished scan whatever the verdict, so
+  // its exit code alone admits a directory with a warning verdict and critical
+  // findings. The docs name that exception where they give exit 2 for a
+  // warning, and docs/commands.md gives the test that gates a directory.
+  describe("a directory scan is gated on its --json verdict, not on its exit code", () => {
+    const GATE_FILTER = '.scored != false and .verdict == "safe"';
+
+    const criticalOn = (checkId: string, name: string) => ({
+      checkId,
+      name,
+      description: "",
+      category: "skill",
+      severity: "critical" as const,
+      passed: false,
+      message: "made-up finding",
+      file: "SKILL.md",
+      line: 8,
+    });
+
+    // 50/100 and two critical findings on one line of one file.
+    const warningScan = (): ScanResult => ({
+      packageName: "fixture",
+      scan: {
+        score: 50,
+        maxScore: 100,
+        checksEvaluated: 22,
+        filesExamined: 2,
+        findings: [
+          criticalOn("FIXTURE-001", "First made-up critical check"),
+          criticalOn("FIXTURE-002", "Second made-up critical check"),
+        ],
+        projectType: "skill",
+        timestamp: "2026-10-16T00:00:00Z",
+      },
+      trustScore: 0.5,
+      trustLevel: 1,
+      verdict: "warning",
+    });
+
+    const scanWith = (
+      verdict: ScanResult["verdict"],
+      score: number,
+      filesExamined: number,
+    ): ScanResult => ({
+      packageName: "fixture",
+      scan: {
+        score,
+        maxScore: 100,
+        checksEvaluated: 22,
+        filesExamined,
+        findings: [],
+        projectType: "skill",
+        timestamp: "2026-10-16T00:00:00Z",
+      },
+      trustScore: score / 100,
+      trustLevel: verdict === "safe" ? 3 : 0,
+      verdict,
+    });
+
+    /** Run `check <args> --json`: the one object printed, and the exit code set. */
+    async function checkJson(args: string[]): Promise<{ printed: string; exitCode: number }> {
+      consoleSpy.mockClear();
+      process.exitCode = undefined;
+      await createProgram().parseAsync(["node", "test", "--json", "check", ...args]);
+      expect(consoleSpy.mock.calls).toHaveLength(1);
+      return { printed: String(consoleSpy.mock.calls[0][0]), exitCode: Number(process.exitCode ?? 0) };
+    }
+
+    const scanDirectory = () => checkJson(["fixture", "--scan-path", "/tmp/fixture"]);
+
+    /** The jq test of the line docs/commands.md gives to gate a directory. */
+    function documentedGateFilter(): string | undefined {
+      const section =
+        readDoc("docs/commands.md").split(/^### Gate on a directory scan$/m)[1]?.split(/^#{2,3} /m)[0] ?? "";
+      return /^ai-trust check \S+ --scan-path \S+ --json \| jq -e '([^']+)'$/m.exec(section)?.[1];
+    }
+
+    const jqOnPath = spawnSync("jq", ["--version"]).status === 0;
+
+    /**
+     * Whether the documented test admits the printed object: GATE_FILTER in
+     * JavaScript, and jq's own answer as well where jq is installed.
+     */
+    function admits(printed: string): boolean {
+      const result = JSON.parse(printed) as { scored?: boolean; verdict?: string };
+      const admitted = result.scored !== false && result.verdict === "safe";
+      if (jqOnPath) {
+        const jq = spawnSync("jq", ["-e", GATE_FILTER], { input: printed, encoding: "utf8" });
+        expect(jq.status === 0, `jq -e '${GATE_FILTER}' on ${printed}`).toBe(admitted);
+      }
+      return admitted;
+    }
+
+    beforeEach(() => {
+      vi.mocked(isHmaAvailable).mockResolvedValue(true);
+    });
+
+    it("a warning scan with two critical findings exits 0 with --scan-path and 2 as a downloaded package, with the same verdict in --json", async () => {
+      vi.mocked(scanLocalPath).mockResolvedValue(warningScan());
+      const directory = await scanDirectory();
+
+      vi.mocked(RegistryClient).mockImplementation(function () {
+        return {
+          checkTrust: vi.fn().mockRejectedValue(new PackageNotFoundError("fixture")),
+          publishScan: vi.fn(),
+        } as any;
+      });
+      vi.mocked(scanPackage).mockResolvedValue(warningScan());
+      const packed = await checkJson(["fixture"]);
+
+      for (const { printed } of [directory, packed]) {
+        const result = JSON.parse(printed);
+        expect(result.verdict).toBe("warning");
+        expect(result.score).toBe(50);
+        expect(result.findings.map((f: { severity: string; file: string; line: number }) => [f.severity, f.file, f.line])).toEqual([
+          ["critical", "SKILL.md", 8],
+          ["critical", "SKILL.md", 8],
+        ]);
+      }
+      expect(directory.exitCode).toBe(0);
+      expect(packed.exitCode).toBe(2);
+      expect(documentedExitCodes().get("Local scan")).toBe(0);
+      expect(documentedExitCodes().get("Warning or blocked")).toBe(2);
+    });
+
+    it("the README and the CI section of the check-before-install guide name the --scan-path exception where they give exit 2 for a warning", () => {
+      const exitSentence = readDoc("README.md")
+        .split("\n")
+        .find((line) => line.startsWith("`check` exits 0"));
+      expect(exitSentence).toMatch(/\b2 on warning, blocked or not found\./);
+      expect(exitSentence).toContain(
+        "`check --scan-path` [exits 0 on any verdict](docs/commands.md#gate-on-a-directory-scan).",
+      );
+
+      const ci =
+        readDoc("docs/use-cases/check-before-install.md").split(/^## CI integration$/m)[1]?.split(/^## /m)[0] ?? "";
+      expect(ci).toMatch(/2 = warning, blocked or not found/);
+      expect(ci).toMatch(/`ai-trust check <name> --scan-path <dir>` exits 0 after a finished scan whatever the verdict/);
+      expect(ci).toMatch(/only on a scored scan with a `safe` verdict/);
+      expect(ci).toContain("(../commands.md#gate-on-a-directory-scan)");
+
+      const table = readDoc("docs/commands.md").split(/^## Exit codes$/m)[1] ?? "";
+      expect(table).toMatch(/^\| 0 \| Local scan: .*\(#gate-on-a-directory-scan\) \|$/m);
+      expect(table).toMatch(/^\| 2 \| Warning or blocked: .*except with `check --scan-path`, which exits 0 on either/m);
+    });
+
+    it("docs/commands.md gives a jq test on the --json result as the gate for a directory", () => {
+      expect(documentedGateFilter()).toBe(GATE_FILTER);
+    });
+
+    it("the documented gate refuses a warning or blocked directory that check --scan-path exits 0 for", async () => {
+      vi.mocked(scanLocalPath).mockResolvedValue(warningScan());
+      const warning = await scanDirectory();
+      expect(warning.exitCode).toBe(0);
+      expect(admits(warning.printed)).toBe(false);
+
+      vi.mocked(scanLocalPath).mockResolvedValue(scanWith("blocked", 20, 2));
+      const blocked = await scanDirectory();
+      expect(blocked.exitCode).toBe(0);
+      expect(admits(blocked.printed)).toBe(false);
+    });
+
+    it("the documented gate admits a scored directory with a safe verdict", async () => {
+      vi.mocked(scanLocalPath).mockResolvedValue(scanWith("safe", 93, 4));
+      const safe = await scanDirectory();
+      expect(safe.exitCode).toBe(0);
+      expect(admits(safe.printed)).toBe(true);
+    });
+
+    it("the documented gate refuses a directory with nothing to scan and a scan that could not run", async () => {
+      // The scanner gives a score and a safe verdict to a directory it read
+      // no file of; check prints neither.
+      vi.mocked(scanLocalPath).mockResolvedValue(scanWith("safe", 93, 0));
+      const empty = await scanDirectory();
+      expect(JSON.parse(empty.printed)).toMatchObject({ scored: false, filesExamined: 0 });
+      expect(empty.exitCode).toBe(2);
+      expect(admits(empty.printed)).toBe(false);
+
+      vi.mocked(scanLocalPath).mockRejectedValue(new Error("/tmp/fixture could not be read (ENOENT)."));
+      const failed = await scanDirectory();
+      expect(JSON.parse(failed.printed)).toMatchObject({ found: false });
+      expect(failed.exitCode).toBe(2);
+      expect(admits(failed.printed)).toBe(false);
+    });
   });
 
   it("release checklist and changelog do not contradict the exit-code table", () => {

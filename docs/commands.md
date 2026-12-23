@@ -73,6 +73,16 @@ Text output prints the first 10 findings, by severity, then a line that counts t
 
 With `--scan-path`, a finding with a file and a line also prints the command that shows that line: `Verify: sed -n '13p' kitchen/SKILL.md` for `--scan-path ./kitchen`. The path is the `--scan-path` directory joined with the finding's file, so for a relative directory the command runs from the directory `check` ran in. `--json` gives the same command in the finding's `verify` field. A finding whose file is not in the directory names the file its fix would create: its location reads `package-lock.json (not present)`, the verdict names it as `Dependency Lock File (no package-lock.json)`, and it has no Verify line. A finding the scanner gives no fix for says so and names the command that describes the check: `Fix: none supplied by the scanner for DEP-001; background: npx hackmyagent explain DEP-001`. In `--json` such a finding has no `fix` field. A downloaded package's findings have no Verify line, because the downloaded copy is deleted after the scan.
 
+### Gate on a directory scan
+
+`check --scan-path` exits 0 once the scan has finished and read at least one file, whatever the verdict. A directory with a warning or blocked verdict and critical findings exits 0, where the same files checked as a downloaded package exit 2. So the exit code of `check --scan-path` alone does not gate a directory: a CI step that only runs it passes on a warning. Read the verdict from `--json`, and admit the directory only when the scan was scored and the verdict is `safe`:
+
+```bash
+ai-trust check my-agent --scan-path ./my-agent --json | jq -e '.scored != false and .verdict == "safe"'
+```
+
+`jq -e` exits 0 only when the test is true, so the line fails the step for a `warning` or `blocked` verdict (exit 0 from `check`), for a directory with nothing to scan (`"scored": false`, no verdict) and for a scan that could not run (`"found": false` and an `"error"`, no verdict).
+
 ### `audit`
 
 Parse dependency files and audit AI packages. Reads a file named `package.json` (npm) or a requirements file (PyPI): a `.txt` file whose name contains `requirements` (`requirements.txt`, `requirements-dev.txt`, `dev-requirements.txt`), a bare `requirements`, or a `.txt` file in a directory named `requirements` (`requirements/dev.txt`). Any other file is refused before it is read or anything is looked up, with exit 1: `Error: audit reads package.json or requirements.txt; README.md is neither.` A `package.json` whose top level is not an object, or whose `dependencies` or `devDependencies` is neither an object nor `null`, is refused before anything is looked up, also with exit 1: `Error: package.json is not a dependency file: "dependencies" is a string, not an object of package names. Fix it, then re-run.` Libraries get partitioned into an "Out of scope" section.
@@ -156,9 +166,9 @@ ai-trust check server-filesystem --registry-url http://localhost:8080  # custom 
 |---|---|
 | 0 | Safe: all queried packages are safe and meet the trust threshold |
 | 0 | Out of scope: the package is a general-purpose library, not an AI package, and the registry has not flagged it as warning or blocked |
-| 0 | Local scan: `check --scan-path` finished scanning the directory and read at least one file, whatever the verdict. On this path a warning or blocked verdict does not yet exit 2 |
+| 0 | Local scan: `check --scan-path` finished scanning the directory and read at least one file, whatever the verdict. On this path a warning or blocked verdict does not yet exit 2, so exit 0 is not a pass: [gate on the `--json` verdict](#gate-on-a-directory-scan) |
 | 1 | Operational error: network failure, file not found, server error, or invalid arguments |
-| 2 | Warning or blocked: one or more packages have a warning or blocked verdict (except with `check --scan-path`) |
+| 2 | Warning or blocked: one or more packages have a warning or blocked verdict (except with `check --scan-path`, which exits 0 on either) |
 | 2 | Below threshold: one or more packages fall below `--min-trust` (`audit`, `batch`) |
 | 2 | Not found: a package is not in the registry and was not scanned locally, or does not exist on npm or PyPI |
 | 2 | Type mismatch: `batch --type` excluded a package the registry has under another type |
