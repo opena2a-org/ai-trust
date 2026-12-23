@@ -40,7 +40,7 @@ import {
   type RegistrySecurityProfile,
 } from "./security-profile.js";
 import { capLength, sanitizeRegistryValue, stripControlCharacters } from "./sanitize.js";
-import { trustGate, type TrustGate } from "./trust-gate.js";
+import { isPolicyVerdict, trustGate, type TrustGate } from "./trust-gate.js";
 import { mapScanStatusForMeter } from "@opena2a/check-core";
 import { classify, tierLabel } from "@opena2a/ai-classifier";
 import type { Tier } from "@opena2a/ai-classifier";
@@ -907,6 +907,10 @@ function gateFailureLines(
   const notFound = gate.notFound.map((r) => String(r.name));
   const below = gate.belowThreshold.map((r) => String(r.name));
   const excluded = gate.excludedByType.map((r) => String(r.name));
+  // Each with its verdict, as the table prints it: warning or blocked.
+  const flagged = gate.flagged.map(
+    (r) => `${String(r.name)} (${normalizeVerdict(String(r.verdict))})`
+  );
   const reasons: string[] = [];
   if (notFound.length > 0) {
     const one = notFound.length === 1;
@@ -923,6 +927,14 @@ function gateFailureLines(
         : `${below.length} ${below.length === 1 ? "dependency is" : "dependencies are"}`;
     reasons.push(`${count} below minimum trust level ${minTrust}: ${below.join(", ")}`);
   }
+  if (flagged.length > 0) {
+    const one = flagged.length === 1;
+    const count =
+      reasons.length > 0
+        ? `${flagged.length} with`
+        : `${flagged.length} ${one ? "dependency has" : "dependencies have"}`;
+    reasons.push(`${count} a warning or blocked verdict: ${flagged.join(", ")}`);
+  }
   if (excluded.length > 0) {
     const count =
       reasons.length > 0
@@ -935,8 +947,8 @@ function gateFailureLines(
   let next: string;
   if (notFound.length > 0 && opts.file !== undefined && opts.scannedMissing !== true) {
     next = `ai-trust audit ${shellArg(opts.file)} --scan-missing`;
-  } else if (notFound.length > 0 || below.length > 0) {
-    const name = notFound[0] ?? below[0];
+  } else if (notFound.length > 0 || below.length > 0 || flagged.length > 0) {
+    const name = notFound[0] ?? below[0] ?? String(gate.flagged[0].name);
     next = `ai-trust check ${shellArg(opts.ecosystem === "pypi" ? `pip:${name}` : name)}`;
   } else {
     // Only packages --type excluded fail: look them up as the type the
@@ -1264,6 +1276,10 @@ export function formatBatchResults(
   const errorScans = native.filter(
     (r) => r.found && isScanErrorStatus(r.scanStatus)
   );
+  // AI packages at or above the level that fail the gate on their verdict.
+  const flaggedByVerdict = native.filter(
+    (r) => r.found && !(r.trustLevel < minTrust) && isPolicyVerdict(r.verdict)
+  );
 
   if (gateFailure.length > 0) {
     lines.push(...gateFailure);
@@ -1389,8 +1405,14 @@ export function formatBatchResults(
     }
     steps.push(...checkCommandSteps("Check individual:", names(notFound), ecosystem));
   }
-  if (belowThreshold.length > 0) {
-    steps.push(...checkCommandSteps("Inspect flagged:", names(belowThreshold), ecosystem));
+  if (belowThreshold.length > 0 || flaggedByVerdict.length > 0) {
+    steps.push(
+      ...checkCommandSteps(
+        "Inspect flagged:",
+        names([...belowThreshold, ...flaggedByVerdict]),
+        ecosystem,
+      ),
+    );
   }
   if (unknown.length > 0) {
     steps.push(...checkCommandSteps("Classify unknown:", names(unknown), ecosystem));

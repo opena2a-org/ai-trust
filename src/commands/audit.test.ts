@@ -511,6 +511,145 @@ describe("audit command", () => {
 
   // These use files in a temporary directory, and the real parser (and, for
   // the text output, the real formatter) where a test says so.
+  // `check` exits 2 for a scan that ends in a warning or blocked verdict.
+  // The same scan run by `audit --scan-missing` fails the audit too, at
+  // every --min-trust and in both output formats.
+  describe("a scanned package with a warning or blocked verdict fails the audit as it fails check", () => {
+    /** The scan of the one package the registry does not have. */
+    function scanOf(verdict: "warning" | "blocked", trustLevel: number, score: number) {
+      return {
+        packageName: "made-up-mcp",
+        scan: {
+          score,
+          maxScore: 100,
+          findings: [
+            {
+              checkId: "TOOL-001",
+              name: "Made-up tool finding",
+              description: "A made-up finding of a made-up package.",
+              category: "tools",
+              severity: "high" as const,
+              passed: false,
+              message: "made-up message",
+              fixable: false,
+            },
+          ],
+          projectType: "mcp",
+          timestamp: "2026-04-12T00:00:00Z",
+        },
+        trustScore: score / 100,
+        trustLevel,
+        verdict,
+      };
+    }
+
+    /**
+     * Run `audit package.json --scan-missing --no-deep` on a file whose one
+     * package the registry does not have, with the real text formatter.
+     * Each call starts from the same registry answer and the same scan.
+     */
+    async function auditScanned(
+      scan: ReturnType<typeof scanOf>,
+      args: string[] = [],
+      json = false
+    ): Promise<{ exitCode: typeof process.exitCode; stdout: string }> {
+      const actualFormatter = await vi.importActual<
+        typeof import("../output/formatter.js")
+      >("../output/formatter.js");
+      vi.mocked(formatBatchResults).mockImplementationOnce(actualFormatter.formatBatchResults);
+      vi.mocked(parseDependencyFile).mockResolvedValue([{ name: "made-up-mcp" }]);
+      const mockBatchQuery = vi.fn().mockResolvedValue({
+        results: [{ name: "made-up-mcp", found: false, trustLevel: 0, trustScore: 0, verdict: "unknown" }],
+        meta: { total: 1, found: 0, notFound: 1 },
+      });
+      vi.mocked(RegistryClient).mockImplementation(function () {
+        return { checkTrust: vi.fn(), batchQuery: mockBatchQuery } as any;
+      });
+      vi.mocked(isHmaAvailable).mockResolvedValueOnce(true);
+      vi.mocked(scanPackage).mockResolvedValueOnce(scan);
+      consoleSpy.mockClear();
+      process.exitCode = undefined;
+
+      await createProgram().parseAsync([
+        "node", "test", ...(json ? ["--json"] : []),
+        "audit", "package.json", "--scan-missing", "--no-deep", "--no-contribute", ...args,
+      ]);
+
+      const stdout = consoleSpy.mock.calls
+        .map((call) => String(call[0]))
+        .join("\n")
+        .replace(/\x1b\[[0-9;]*m/g, "");
+      return { exitCode: process.exitCode, stdout };
+    }
+
+    it("exits 2 at the default --min-trust for a warning scan at level 2, in text and with --json", async () => {
+      const scan = scanOf("warning", 2, 80);
+
+      const text = await auditScanned(scan);
+      const json = await auditScanned(scan, [], true);
+
+      expect(text.exitCode).toBe(2);
+      expect(json.exitCode).toBe(2);
+      expect(text.stdout.split("\n")).toContain(
+        "  Audit failed: 1 dependency has a warning or blocked verdict: made-up-mcp (warning)"
+      );
+      expect(text.stdout.split("\n")).toContain("  Next: ai-trust check made-up-mcp");
+      expect(text.stdout).not.toMatch(/meets? minimum trust level/);
+      expect(JSON.parse(json.stdout).results).toEqual([
+        expect.objectContaining({
+          name: "made-up-mcp",
+          found: true,
+          trustLevel: 2,
+          trustScore: 0.8,
+          verdict: "warning",
+          scanStatus: "local",
+        }),
+      ]);
+    });
+
+    it.each(["0", "1", "2", "3", "4"])(
+      "exits 2 for the same warning scan at --min-trust %s, in text and with --json",
+      async (minTrust) => {
+        const scan = scanOf("warning", 2, 80);
+
+        const text = await auditScanned(scan, ["--min-trust", minTrust]);
+        const json = await auditScanned(scan, ["--min-trust", minTrust], true);
+
+        expect(text.exitCode).toBe(2);
+        expect(json.exitCode).toBe(2);
+        expect(text.stdout).toContain("Audit failed: 1 dependency ");
+      },
+    );
+
+    it("exits 2 at --min-trust 0 for a blocked scan, in text and with --json", async () => {
+      const scan = scanOf("blocked", 0, 20);
+
+      const text = await auditScanned(scan, ["--min-trust", "0"]);
+      const json = await auditScanned(scan, ["--min-trust", "0"], true);
+
+      expect(text.exitCode).toBe(2);
+      expect(json.exitCode).toBe(2);
+      expect(text.stdout.split("\n")).toContain(
+        "  Audit failed: 1 dependency has a warning or blocked verdict: made-up-mcp (blocked)"
+      );
+      expect(JSON.parse(json.stdout).results[0]).toEqual(
+        expect.objectContaining({ name: "made-up-mcp", trustLevel: 0, verdict: "blocked" }),
+      );
+    });
+
+    it("exits 0 for a safe scan at the level, in text and with --json", async () => {
+      const scan = { ...scanOf("warning", 3, 95), verdict: "safe" as const };
+      scan.scan.findings = [];
+
+      const text = await auditScanned(scan);
+      const json = await auditScanned(scan, [], true);
+
+      expect(text.exitCode).toBeUndefined();
+      expect(json.exitCode).toBeUndefined();
+      expect(text.stdout).toContain("The AI package meets minimum trust level 2.");
+    });
+  });
+
   describe("the file audit reads, and what it names", () => {
     let dir: string;
     let fetchSpy: MockInstance<typeof fetch>;
