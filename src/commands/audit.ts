@@ -198,6 +198,15 @@ export function registerAuditCommand(program: Command): void {
           }
         }
 
+        // A local scan turns a row into found: true, so meta is counted again
+        // from the rows: the registry's counts are those of the lookup.
+        const found = response.results.filter((r) => r.found).length;
+        response.meta = {
+          ...response.meta,
+          found,
+          notFound: response.meta.total - found,
+        };
+
         if (globalOpts.json) {
           // The registry's batch answers do not echo the ecosystem the
           // packages were queried under, so tag each result with it: a JSON
