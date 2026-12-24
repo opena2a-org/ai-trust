@@ -4,13 +4,21 @@
  * Delegates to @opena2a/contribute for queue management and batch submission.
  *
  * Queue file: ~/.opena2a/contribute-queue.json
- * Endpoint:   POST api.oa2a.org/api/v1/contribute
+ * Endpoint:   POST <registry>/api/v1/contribute, where <registry> is
+ *             --registry-url or its default, https://api.oa2a.org
+ *
+ * The queue file is shared with the other tools that use the library, so it
+ * can hold events they queued. It is written and sent only in a run that uses
+ * the default registry, and only such a run signs its per-check results. A
+ * run against another registry sends its own scans there, unsigned and under
+ * the word "anonymous", and leaves the queue file alone.
  *
  * PRIVACY: Only summary statistics are sent (package name and version,
  * totalChecks, passed, severity counts, score, verdict), with the
- * pseudonymous contributor token when contribution is saved as on and with
- * the word "anonymous" in its place otherwise. No file paths, no source
- * code, no raw finding descriptions, no PII.
+ * pseudonymous contributor token when contribution is saved as on and the
+ * registry is the default one, and with the word "anonymous" in its place
+ * otherwise. No file paths, no source code, no raw finding descriptions, no
+ * PII.
  */
 
 import {
@@ -23,11 +31,13 @@ import {
   type ContributionBatch as SharedContributionBatch,
 } from "@opena2a/contribute";
 import { firstPartySignerFromEnv } from "@opena2a/registry-client";
+import chalk from "chalk";
 import { type as osType } from "os";
 import { createRequire } from "node:module";
 import type { HmaFinding } from "../scanner/hma.js";
 import type { ScanResult } from "../scanner/index.js";
 import { createRegistryClient } from "../utils/registry-client.js";
+import { isDefaultRegistry } from "../utils/registry-url.js";
 import { buildScanSubmission } from "./publish.js";
 
 const require = createRequire(import.meta.url);
@@ -273,24 +283,36 @@ export async function flushQueue(
   return contribute.flush(registryUrl, verbose);
 }
 
+/** The environment variable that holds the key our own CI signs its scans with. */
+const SIGNING_KEY_ENV = "AI_TRUST_CI_SIGNING_KEY";
+
 /**
- * Share scans the user consented to share: send each scan's summary and
- * flush the queue, then send each scan's per-check results to the registry's
- * publish endpoint. Nothing is printed. Never throws.
+ * Share scans the user consented to share: send each scan's summary, then
+ * each scan's per-check results to the registry's publish endpoint. Never
+ * throws. Called once per run, with all of the run's scans.
  *
- * With contribution saved as on, the summaries are queued and the flush sends
- * the queue in one batch to registryUrl, with the contributor token. Without
- * a saved on (a scan shared with --contribute) nothing is queued, so the
- * summaries go at once, in one batch under the word "anonymous" as the scan
- * ping is, and a batch the registry does not accept is not kept.
+ * With the default registry (isDefaultRegistry) and contribution saved as on,
+ * the summaries are queued and the flush sends the queue in one batch, with
+ * the contributor token. Without a saved on (a scan shared with --contribute)
+ * nothing is queued: the summaries go at once, in one batch under the word
+ * "anonymous" as the scan ping is, a batch the registry does not accept is
+ * not kept, and the flush sends what earlier runs left queued. The per-check
+ * results are signed when the signing key is set. Nothing is printed.
+ *
+ * With any other registry, only this run's scans are sent. The summaries go
+ * at once under the word "anonymous", whatever the saved choice is; the queue
+ * is neither added to nor sent; and the per-check results are unsigned. When
+ * the signing key is set, one line on stderr says that they are.
  */
 export async function submitContribution(
   scans: { name: string; scanResult: ScanResult }[],
   registryUrl: string,
   opts: { ecosystem: "npm" | "pypi"; type?: string }
 ): Promise<void> {
+  const defaultRegistry = isDefaultRegistry(registryUrl);
+
   try {
-    if (isContributeEnabled()) {
+    if (defaultRegistry && isContributeEnabled()) {
       for (const { name, scanResult } of scans) {
         queueScanResult(name, scanResult, opts.ecosystem);
       }
@@ -304,25 +326,31 @@ export async function submitContribution(
         registryUrl,
       );
     }
-    await flushQueue(registryUrl);
+    if (defaultRegistry) await flushQueue(registryUrl);
   } catch {
     // Non-fatal: contribution should never crash the scan
   }
 
   // Per-check results via the unified endpoint, for evidence correlation and
   // consensus. ai-trust is NOT first_party_scanner: only a run in our own CI
-  // (AI_TRUST_CI_SIGNING_KEY set) self-tags source=ci; a user's run, with no
-  // key, is sent as community.
+  // (AI_TRUST_CI_SIGNING_KEY set) that uses the default registry self-tags
+  // source=ci; a user's run, with no key, is sent as community, and so is a
+  // run against another registry. A blank key counts as unset, as it does for
+  // firstPartySignerFromEnv.
+  if (!defaultRegistry && process.env[SIGNING_KEY_ENV]?.trim()) {
+    console.error(
+      chalk.dim("  Note: scans are sent unsigned because the registry is not the default one."),
+    );
+  }
   for (const { name, scanResult } of scans) {
     try {
       const client = createRegistryClient({
         baseUrl: registryUrl,
         userAgent: `ai-trust/${VERSION}`,
       });
-      const signer = firstPartySignerFromEnv({
-        keyEnv: "AI_TRUST_CI_SIGNING_KEY",
-        source: "ci",
-      });
+      const signer = defaultRegistry
+        ? firstPartySignerFromEnv({ keyEnv: SIGNING_KEY_ENV, source: "ci" })
+        : undefined;
       await client.publishScan(
         buildScanSubmission(name, scanResult, {
           toolVersion: VERSION,

@@ -13,6 +13,24 @@
 
 export const DEFAULT_REGISTRY_URL = "https://api.oa2a.org";
 
+/**
+ * True when `value` is a URL of the default registry: its scheme, host and
+ * port are those of DEFAULT_REGISTRY_URL, compared as the URL parser writes
+ * them (the host in lower case, no port when it is the scheme's own). A value
+ * that does not parse is not the default registry.
+ */
+export function isDefaultRegistry(value: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return false;
+  }
+  // Not `origin`: the origin of a blob: URL is that of the URL inside it.
+  const standard = new URL(DEFAULT_REGISTRY_URL);
+  return parsed.protocol === standard.protocol && parsed.host === standard.host;
+}
+
 export const CREDENTIALS_PROBLEM =
   `--registry-url must not include credentials (user:password@). ai-trust sends no credentials to the registry; pass the URL without them. Example: --registry-url ${DEFAULT_REGISTRY_URL}`;
 

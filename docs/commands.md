@@ -140,6 +140,8 @@ ai-trust check server-filesystem --registry-url http://localhost:8080  # custom 
 
 `--registry-url` takes an http or https URL. Any other value stops the command before it runs, with exit code 1 and one line on stderr, `Error: --registry-url must be an http(s) URL, got "<value>". Example: --registry-url https://api.oa2a.org`. With `--json`, the same text is printed on stdout as `{"error": "..."}`. A URL with a user name or password in it (`user:password@` after its `//`) stops the command the same way, without printing the value: `Error: --registry-url must not include credentials (user:password@). ai-trust sends no credentials to the registry; pass the URL without them. Example: --registry-url https://api.oa2a.org`.
 
+The default registry is `https://api.oa2a.org`: a URL with that scheme, host and port. With any other `--registry-url`, `check` and `audit` share a scan on the same consent (`--contribute`, or contribution saved as on), and share only the run's own scans with that registry: the summaries go at once under the word `anonymous`, the per-check results go unsigned, and the contribution queue, `~/.opena2a/contribute-queue.json`, is neither added to nor sent. When `AI_TRUST_CI_SIGNING_KEY` is set, which signs the scans a run shares with the default registry, one line on stderr says the scans are sent unsigned.
+
 ## Trust levels
 
 | Level | Label | Description |

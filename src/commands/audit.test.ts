@@ -90,6 +90,7 @@ function sentSummaryPackages(): unknown[] {
     .mock.calls.flatMap(([batch]) => batch.events.map((event) => event.package));
 }
 import { confirm } from "../utils/prompt.js";
+import { DEFAULT_REGISTRY_URL } from "../utils/registry-url.js";
 
 function createProgram(): Command {
   const program = new Command();
@@ -1623,7 +1624,8 @@ describe("audit command", () => {
     try {
       const program = createProgram();
       await program.parseAsync([
-        "node", "test", "audit", "package.json", "--scan-missing", "--contribute",
+        "node", "test", "--registry-url", DEFAULT_REGISTRY_URL,
+        "audit", "package.json", "--scan-missing", "--contribute",
       ]);
     } finally {
       stderrSpy.mockRestore();
@@ -1632,7 +1634,7 @@ describe("audit command", () => {
 
     // The contribution still happens...
     expect(sentSummaryPackages()).toEqual([{ name: "quiet-pkg", ecosystem: "npm" }]);
-    expect(contribute.flush).toHaveBeenCalled();
+    expect(contribute.flush).toHaveBeenCalledExactlyOnceWith(DEFAULT_REGISTRY_URL, undefined);
     expect(mockPublishScan).toHaveBeenCalled();
     // ...but nothing about it is printed.
     const printed = [

@@ -59,6 +59,8 @@ The OpenA2A Registry uses community-contributed scan data to calculate trust sco
 
 The check counts travel in a summary: the checks that passed, the failures the score counts by severity, and the scan's score out of 100. With contribution saved as on, the contribute library queues it in `~/.opena2a/contribute-queue.json`, and the contributor token goes with each batch of queued summaries. A scan shared with `--contribute` alone sends its summary at once and queues nothing, so a summary whose upload fails is not sent again. A run that shares also sends the summaries still queued from earlier runs, with the contributor token: a summary stays queued when its upload failed while contribution was saved as on, and `ai-trust config contribute off` does not remove it.
 
+The queue goes only to the default registry, `https://api.oa2a.org`. A run given another registry with `--registry-url` shares only its own scans with it: it sends its summaries at once with the word `anonymous` in place of the contributor token, whatever the saved choice is, and leaves the queue as it was.
+
 A scan that measured nothing is not shared: one that read no file and found none it could not read, or one that ran no check and found nothing. Its score measures nothing, and the registry would record it as a pass.
 
 **Shared by the bundled scanner (hackmyagent): no telemetry, no scan results, and no file with any LLM provider.**
