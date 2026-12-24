@@ -1,6 +1,6 @@
 /**
  * Summaries queued with contribution saved as on go out once, in one batch,
- * to the registry the run was given (#271).
+ * to the default registry, in a run that uses it (#271).
  *
  * submitContribution queued each summary through the contribute library's
  * contribute.scanResult, which sends the queue on its own whenever it holds
@@ -12,7 +12,9 @@
  * Each case runs the built `dist/telemetry/contribute.js` in a child process
  * with its own HOME, contribution saved as on there and the real contribute
  * library, and puts a recorder in place of fetch, which notes each request
- * and answers it with 200 without sending it.
+ * and answers it with 200 without sending it. A run against another registry
+ * does not touch the queue: see telemetry/contribute.test.ts and
+ * contribution-queue-backlog.test.ts.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
@@ -20,10 +22,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { DEFAULT_REGISTRY_URL } from "./utils/registry-url.js";
 
 const MODULE_PATH = resolve(__dirname, "../dist/telemetry/contribute.js");
 /** The registry the run is given. The recorder answers in its place; nothing connects to it. */
-const REGISTRY_URL = "http://127.0.0.1:9";
+const REGISTRY_URL = DEFAULT_REGISTRY_URL;
 const HEX_64 = /^[0-9a-f]{64}$/;
 const SAVED_AT = "2026-01-01T00:00:00.000Z";
 
@@ -174,7 +177,7 @@ describe("summaries queued with contribution saved as on (#271)", () => {
     expect(existsSync(MODULE_PATH)).toBe(true);
   });
 
-  it("go once, in one batch to the registry the run was given and none to api.oa2a.org, when ten are queued", () => {
+  it("go once, in one batch to the default registry the run was given, when ten are queued", () => {
     if (!existsSync(MODULE_PATH)) return;
     const names = Array.from({ length: 10 }, (_, i) => `queue-registry-pkg-${i}`);
 

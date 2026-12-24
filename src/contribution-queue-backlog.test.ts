@@ -1,14 +1,16 @@
 /**
- * A run that shares sends the summaries still queued from earlier runs,
- * with the contributor token, whatever the saved choice is, and a summary
- * of its own scan.
+ * A run that shares with the default registry sends the summaries still
+ * queued from earlier runs, with the contributor token, whatever the saved
+ * choice is, and a summary of its own scan. A run that shares with another
+ * registry sends its own scan's summary and leaves the queue as it was.
  *
  * The contribute library queues a scan's summary (the check counts) in
  * ~/.opena2a/contribute-queue.json only when contribution is saved as on,
  * and a summary stays queued when its upload failed. Without a saved on,
  * `check --contribute` sends its scan's summary at once, under the word
  * `anonymous` as the scan ping is, and queues nothing. submitContribution
- * flushes the whole queue on every run that shares, so `check --contribute`
+ * flushes the whole queue on every run that shares with the default
+ * registry, so `check --contribute`
  * with contribution saved off also sends a summary an earlier run left
  * queued, and the batch that carries it carries the contributor token. The
  * README and docs/use-cases/contribute-scans.md say so; this file holds them
@@ -18,7 +20,9 @@
  * local server that plays both registries, as the decision table does: the
  * npm registry `npm pack` downloads the package from, and the trust
  * registry, which has no data for the package and captures each batch
- * posted to /api/v1/contribute.
+ * posted to /api/v1/contribute. A case for the default registry passes its
+ * URL and preloads a fetch that sends each request for it to the local server
+ * and refuses any other host that is not the local server's.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn, execFileSync } from "node:child_process";
@@ -28,6 +32,8 @@ import type { AddressInfo } from "node:net";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
+import { DEFAULT_REGISTRY_URL } from "./utils/registry-url.js";
 
 const CLI_PATH = resolve(__dirname, "../dist/index.js");
 const PACKAGE = "queue-backlog-fixture-pkg";
@@ -171,18 +177,48 @@ function cellEnv(home: string): NodeJS.ProcessEnv {
   return env;
 }
 
-/** `check <package> --no-deep --json --contribute` with the given saved choice and queue. */
-function runCheck(prefix: string, queued: unknown[], saved = SAVED_OFF): Promise<Observed> {
+/** The local server in place of the default registry, for a run given that registry's URL. */
+function defaultRegistryPreload(prefix: string): string {
+  const file = join(scratch, `default-registry-${prefix}.mjs`);
+  writeFileSync(
+    file,
+    `const realFetch = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (url.startsWith(${JSON.stringify(`${DEFAULT_REGISTRY_URL}/`)})) {
+    return realFetch(${JSON.stringify(`${baseUrl}/${prefix}/`)} + url.slice(${DEFAULT_REGISTRY_URL.length + 1}), init);
+  }
+  if (url.startsWith(${JSON.stringify(`${baseUrl}/`)})) return realFetch(input, init);
+  throw new Error("request to another host: " + url);
+};
+`,
+  );
+  return pathToFileURL(file).href;
+}
+
+/**
+ * `check <package> --no-deep --json --contribute` with the given saved choice
+ * and queue, against the default registry or another one.
+ */
+function runCheck(
+  prefix: string,
+  registry: "default" | "other",
+  queued: unknown[],
+  saved = SAVED_OFF,
+): Promise<Observed> {
   const home = join(scratch, "cases", prefix);
   mkdirSync(join(home, ".opena2a"), { recursive: true });
   writeFileSync(join(home, ".opena2a", "config.json"), saved);
   const queuePath = join(home, ".opena2a", "contribute-queue.json");
   if (queued.length > 0) writeFileSync(queuePath, JSON.stringify({ events: queued }));
 
+  const nodeArgs = registry === "default" ? ["--import", defaultRegistryPreload(prefix)] : [];
+  const registryUrl = registry === "default" ? DEFAULT_REGISTRY_URL : `${baseUrl}/${prefix}`;
+
   return new Promise((resolveRun, reject) => {
     const child = spawn(
       process.execPath,
-      [CLI_PATH, "check", PACKAGE, "--no-deep", "--contribute", "--json", "--registry-url", `${baseUrl}/${prefix}`],
+      [...nodeArgs, CLI_PATH, "check", PACKAGE, "--no-deep", "--contribute", "--json", "--registry-url", registryUrl],
       { cwd: home, env: cellEnv(home), stdio: ["pipe", "pipe", "pipe"] },
     );
     let stdout = "";
@@ -249,9 +285,9 @@ describe("check --contribute with contribution saved off", () => {
     expect(existsSync(CLI_PATH)).toBe(true);
   });
 
-  it("sends a summary an earlier run left queued with the contributor token, and this scan's summary as anonymous", async () => {
+  it("sends the default registry a summary an earlier run left queued with the contributor token, and this scan's summary as anonymous", async () => {
     if (!existsSync(CLI_PATH)) return;
-    const run = await runCheck("q1", [QUEUED_SUMMARY]);
+    const run = await runCheck("q1", "default", [QUEUED_SUMMARY]);
 
     const summaries = eventsOfType(run.batches, "scan_result");
     expect(summaries.map((e) => e.package?.name).sort()).toEqual([EARLIER_PACKAGE, PACKAGE].sort());
@@ -268,15 +304,15 @@ describe("check --contribute with contribution saved off", () => {
   }, 120000);
 
   // #123: the summary of a scan shared with --contribute alone was never sent.
-  it("sends this scan's summary as anonymous, no contributor token, and queues nothing when nothing is queued", async () => {
+  it("sends another registry this scan's summary as anonymous, no contributor token, and leaves the queue as it was", async () => {
     if (!existsSync(CLI_PATH)) return;
-    const run = await runCheck("q2", []);
+    const run = await runCheck("q2", "other", [QUEUED_SUMMARY]);
 
     expect(eventsOfType(run.batches, "scan_result").map((e) => e.package?.name)).toEqual([PACKAGE]);
     expect(run.batches.map((b) => b.contributorToken)).toEqual(["anonymous", "anonymous"]);
     expect(eventsOfType(run.batches, "scan_ping").map((e) => e.package?.name)).toEqual([PACKAGE]);
     expect(run.published).toBe(true);
-    expect(run.queue).toBeNull();
+    expect(run.queue).toEqual({ events: [QUEUED_SUMMARY] });
   }, 120000);
 });
 
@@ -284,9 +320,9 @@ describe("check --contribute with contribution saved on", () => {
   // #123: the summary's counts and score were computed from the scanner's
   // findings, which list only the checks that failed: 0 checks and a score
   // of 0 for a scan the terminal and the published scan score 100.
-  it("sends this scan's summary with the contributor token, the scan's score and its passed checks", async () => {
+  it("sends the default registry this scan's summary with the contributor token, the scan's score and its passed checks", async () => {
     if (!existsSync(CLI_PATH)) return;
-    const run = await runCheck("q3", [], SAVED_ON);
+    const run = await runCheck("q3", "default", [], SAVED_ON);
 
     const summaries = eventsOfType(run.batches, "scan_result");
     expect(summaries.map((e) => e.package?.name)).toEqual([PACKAGE]);

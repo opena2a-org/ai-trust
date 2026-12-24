@@ -15,7 +15,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { tmpdir } from "node:os";
-import { CREDENTIALS_PROBLEM, registryUrlProblem } from "./utils/registry-url.js";
+import { CREDENTIALS_PROBLEM, isDefaultRegistry, registryUrlProblem } from "./utils/registry-url.js";
 
 const CLI_PATH = resolve(__dirname, "../dist/index.js");
 
@@ -130,6 +130,32 @@ describe("--registry-url with credentials in it", () => {
     expect(CREDENTIALS_PROBLEM).toBe(
       "--registry-url must not include credentials (user:password@). ai-trust sends no credentials to the registry; pass the URL without them. Example: --registry-url https://api.oa2a.org",
     );
+  });
+});
+
+describe("isDefaultRegistry", () => {
+  it.each([
+    ["the default URL", "https://api.oa2a.org", true],
+    ["a trailing slash", "https://api.oa2a.org/", true],
+    ["the host in upper case", "https://API.OA2A.ORG", true],
+    ["the port of https written out", "https://api.oa2a.org:443", true],
+    ["http", "http://api.oa2a.org", false],
+    ["another port", "https://api.oa2a.org:8443", false],
+    ["http on the port of https", "http://api.oa2a.org:443", false],
+    ["a sub-domain", "https://staging.api.oa2a.org", false],
+    ["the parent domain", "https://oa2a.org", false],
+    ["a host that ends with the default host's name", "https://my-api.oa2a.org", false],
+    ["a host that starts with the default host's name", "https://api.oa2a.org.example.com", false],
+    ["the default host in the path", "https://example.com/api.oa2a.org", false],
+    ["the default host in the query", "https://example.com/?u=https://api.oa2a.org", false],
+    ["the default host as a user name", "https://api.oa2a.org@example.com", false],
+    ["a blob: URL around the default URL", "blob:https://api.oa2a.org/x", false],
+    ["a loopback URL", "http://127.0.0.1:8080", false],
+    ["an empty string", "", false],
+    ["a host with no scheme", "api.oa2a.org", false],
+    ["a value that is not a URL", "notaurl", false],
+  ])("%s: %s is %s", (_label, value, expected) => {
+    expect(isDefaultRegistry(value)).toBe(expected);
   });
 });
 

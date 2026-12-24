@@ -105,6 +105,7 @@ import {
 } from "../scanner/index.js";
 import type { AnalystLayerStatus, ScanResult } from "../scanner/index.js";
 import { confirm } from "../utils/prompt.js";
+import { DEFAULT_REGISTRY_URL } from "../utils/registry-url.js";
 import { sendScanPing } from "../telemetry/contribute.js";
 import { readContributeChoice } from "../telemetry/opt-in.js";
 import { contribute, submitBatch } from "@opena2a/contribute";
@@ -2269,6 +2270,8 @@ describe("check command", () => {
         await program.parseAsync([
           "node",
           "test",
+          "--registry-url",
+          DEFAULT_REGISTRY_URL,
           "check",
           "scan-me",
           "--scan-if-missing",
@@ -2281,7 +2284,7 @@ describe("check command", () => {
 
       // The contribution still happens...
       expect(sentSummaryPackages()).toEqual([{ name: "scan-me", ecosystem: "npm" }]);
-      expect(contribute.flush).toHaveBeenCalled();
+      expect(contribute.flush).toHaveBeenCalledExactlyOnceWith(DEFAULT_REGISTRY_URL, undefined);
       expect(mockPublishScan).toHaveBeenCalled();
       // ...but nothing about it is printed.
       const printed = [
