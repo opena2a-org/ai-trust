@@ -49,6 +49,7 @@ import {
   scannerNodeVersionProblem,
   scannerTempDirProblem,
 } from "./hma.js";
+import { scanLocalPath } from "./index.js";
 
 describe("isHmaAvailable", () => {
   beforeEach(() => {
@@ -256,6 +257,159 @@ describe("runHmaScan", () => {
 
     expect(result.score).toBe(30);
     expect(result.findings).toHaveLength(1);
+  });
+
+  describe("a report that is not in the expected shape", () => {
+    const record = {
+      checkId: "SEC-001",
+      name: "Hardcoded key",
+      description: "Check for hardcoded keys",
+      category: "secrets",
+      severity: "low",
+      passed: false,
+      message: "Found a key",
+    };
+
+    function scanReport(report: Record<string, unknown>) {
+      vi.mocked(execFile as any).mockResolvedValue({ stdout: JSON.stringify(report), stderr: "" });
+      return runHmaScan("/tmp/test-pkg");
+    }
+
+    async function readRecord(fields: Record<string, unknown>) {
+      const { findings } = await scanReport({ score: 95, maxScore: 100, findings: [{ ...record, ...fields }] });
+      expect(findings).toHaveLength(1);
+      return findings[0];
+    }
+
+    it("reads a record with neither passed nor severity as failed and high", async () => {
+      const { findings } = await scanReport({
+        score: 95,
+        maxScore: 100,
+        findings: [{ checkId: "SEC-001", message: "Found a key" }],
+      });
+
+      expect(findings).toHaveLength(1);
+      expect(findings[0]).toMatchObject({ checkId: "SEC-001", passed: false, severity: "high" });
+    });
+
+    it.each([["false"], ["true"], [0], [1], [null], [{}]])("reads passed: %j as failed", async (passed) => {
+      expect((await readRecord({ passed })).passed).toBe(false);
+    });
+
+    it("reads passed: true as passed", async () => {
+      expect((await readRecord({ passed: true })).passed).toBe(true);
+    });
+
+    it.each([
+      ["critical", "critical"],
+      ["high", "high"],
+      ["medium", "medium"],
+      ["low", "low"],
+      ["HIGH", "high"],
+      [" critical ", "critical"],
+      ["Low", "low"],
+      ["urgent", "high"],
+      ["", "high"],
+      [5, "high"],
+      [null, "high"],
+      [["low"], "high"],
+    ])("reads severity %j as %s", async (severity, expected) => {
+      expect((await readRecord({ severity })).severity).toBe(expected);
+    });
+
+    it("drops a checkId, category, file, line, fix or attackClass of the wrong type", async () => {
+      const finding = await readRecord({
+        checkId: 7,
+        category: { a: 1 },
+        file: 1,
+        line: "42",
+        fix: ["edit"],
+        attackClass: false,
+      });
+
+      expect(finding).toMatchObject({ checkId: "", category: "" });
+      expect(finding.file).toBeUndefined();
+      expect(finding.line).toBeUndefined();
+      expect(finding.fix).toBeUndefined();
+      expect(finding.attackClass).toBeUndefined();
+    });
+
+    it("keeps a file, line, fix and attackClass of the right type", async () => {
+      const fields = { file: "config.js", line: 42, fix: "Use a variable", attackClass: "CRED-EXPOSE" };
+      expect(await readRecord(fields)).toMatchObject(fields);
+    });
+
+    const notAList = "its findings are not a list";
+    const notAnObject = "an entry of its findings is not an object";
+    const badReports: Array<[Record<string, unknown>, string]> = [
+      [{ findings: {} }, notAList],
+      [{ findings: "none" }, notAList],
+      [{ findings: null }, notAList],
+      [{ findings: [null] }, notAnObject],
+      [{ findings: [record, "none"] }, notAnObject],
+      [{ findings: [5] }, notAnObject],
+      [{ score: "90" }, "its score is not a number"],
+      [{ score: null }, "its score is not a number"],
+      [{ maxScore: "100" }, "its maxScore is not a number"],
+      [{ maxScore: 0 }, "its maxScore is not above 0"],
+      [{ maxScore: -100 }, "its maxScore is not above 0"],
+    ];
+
+    it.each(badReports)("fails the scan for a report with %j", async (fields, reason) => {
+      const err = await scanReport({ score: 95, maxScore: 100, findings: [], ...fields }).then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+
+      expect(err).toBeInstanceOf(HmaScanError);
+      expect((err as Error).message).toBe(`HMA scan failed: The scanner's report could not be read: ${reason}`);
+    });
+
+    it("fails the scan for a score too large to be a finite number", async () => {
+      vi.mocked(execFile as any).mockResolvedValue({
+        stdout: '{"score": 1e999, "maxScore": 100, "findings": []}',
+        stderr: "",
+      });
+
+      await expect(runHmaScan("/tmp/test-pkg")).rejects.toThrow("its score is not a number");
+    });
+
+    it("fails the scan for such a report when the scanner exits 1", async () => {
+      vi.mocked(execFile as any).mockRejectedValue(
+        Object.assign(new Error("Command failed: hackmyagent secure"), {
+          code: 1,
+          stdout: JSON.stringify({ score: "95", maxScore: 100, findings: [] }),
+          stderr: "",
+        }),
+      );
+
+      await expect(runHmaScan("/tmp/test-pkg")).rejects.toBeInstanceOf(HmaScanError);
+    });
+
+    it("gives the verdict warning, not safe, to a scan at 95 of 100 with a record without passed", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "hma-no-pass-flag-"));
+      try {
+        vi.mocked(execFile as any).mockResolvedValue({
+          stdout: JSON.stringify({
+            score: 95,
+            maxScore: 100,
+            findings: [{ ...record, severity: "high", passed: undefined }],
+          }),
+          stderr: "",
+        });
+
+        const result = await scanLocalPath(dir);
+
+        expect(result.trustScore).toBeCloseTo(0.95);
+        expect(result.verdict).toBe("warning");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("reads a report with no score and no maxScore as 0 of 100", async () => {
+      expect(await scanReport({ findings: [] })).toMatchObject({ score: 0, maxScore: 100, findings: [] });
+    });
   });
 
   describe("--deep / --no-deep", () => {

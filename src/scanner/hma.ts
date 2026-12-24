@@ -817,6 +817,57 @@ async function runHmaWithArgs(
   }
 }
 
+const FINDING_SEVERITIES = ["critical", "high", "medium", "low"] as const;
+
+/** The severity a record names, in any case; "high" for anything else. */
+function readSeverity(value: unknown): HmaFinding["severity"] {
+  const word = typeof value === "string" ? value.trim().toLowerCase() : undefined;
+  return FINDING_SEVERITIES.find((severity) => severity === word) ?? "high";
+}
+
+/**
+ * One record of the report's `findings`. That list holds failures, so only
+ * `passed: true` is read as passed. The text of a finding can quote the
+ * scanned files, a key in them included, so it is masked.
+ */
+function readFinding(record: unknown): HmaFinding {
+  if (typeof record !== "object" || record === null || Array.isArray(record)) {
+    throw new Error("The scanner's report could not be read: an entry of its findings is not an object");
+  }
+  const f = record as Record<string, unknown>;
+  return {
+    checkId: typeof f.checkId === "string" ? f.checkId : "",
+    name: maskSecrets(String(f.name ?? "")),
+    description: maskSecrets(String(f.description ?? "")),
+    category: typeof f.category === "string" ? f.category : "",
+    severity: readSeverity(f.severity),
+    passed: f.passed === true,
+    message: maskSecrets(String(f.message ?? "")),
+    file: typeof f.file === "string" ? f.file : undefined,
+    line: typeof f.line === "number" ? f.line : undefined,
+    fix: typeof f.fix === "string" ? maskSecrets(f.fix) : undefined,
+    attackClass: typeof f.attackClass === "string" ? f.attackClass : undefined,
+  };
+}
+
+/** The report's `findings`; a report without the list has none. */
+function readFindings(value: unknown): HmaFinding[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    throw new Error("The scanner's report could not be read: its findings are not a list");
+  }
+  return value.map(readFinding);
+}
+
+/** The report's `score` or `maxScore`, or `missing` when it has none. */
+function readScore(field: "score" | "maxScore", value: unknown, missing: number): number {
+  if (value === undefined) return missing;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new Error(`The scanner's report could not be read: its ${field} is not a number`);
+  }
+  return value;
+}
+
 function parseHmaOutput(stdout: string): HmaScanResult {
   // HMA may output non-JSON lines before the JSON; find the JSON object
   const lines = stdout.split("\n");
@@ -835,6 +886,15 @@ function parseHmaOutput(stdout: string): HmaScanResult {
   }
 
   const raw = JSON.parse(jsonStr);
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("The scanner's report could not be read: it is not an object");
+  }
+  const findings = readFindings(raw.findings);
+  const score = readScore("score", raw.score, 0);
+  const maxScore = readScore("maxScore", raw.maxScore, 100);
+  if (maxScore <= 0) {
+    throw new Error("The scanner's report could not be read: its maxScore is not above 0");
+  }
 
   // `allFindings` lists every executed check (passed + failed); `findings` is
   // failures only. Prefer the former as the executed-checks count, falling
@@ -852,28 +912,14 @@ function parseHmaOutput(stdout: string): HmaScanResult {
   ).length;
 
   const result: HmaScanResult = {
-    score: raw.score ?? 0,
-    maxScore: raw.maxScore ?? 100,
+    score,
+    maxScore,
     checksEvaluated,
     ...(Array.isArray(raw.allFindings)
       ? { checksPassed: executed.filter((f) => f?.passed === true).length }
       : {}),
     staticChecksEvaluated,
-    // The text of a finding can quote the scanned files, a key in them
-    // included.
-    findings: (raw.findings ?? []).map((f: Record<string, unknown>) => ({
-      checkId: f.checkId ?? "",
-      name: maskSecretsIn(f.name ?? ""),
-      description: maskSecretsIn(f.description ?? ""),
-      category: f.category ?? "",
-      severity: f.severity ?? "low",
-      passed: f.passed ?? true,
-      message: maskSecrets(String(f.message ?? "")),
-      file: f.file,
-      line: f.line,
-      fix: maskSecretsIn(f.fix),
-      attackClass: f.attackClass as string | undefined,
-    })),
+    findings,
     projectType: raw.projectType ?? "unknown",
     timestamp: raw.timestamp ?? new Date().toISOString(),
   };
