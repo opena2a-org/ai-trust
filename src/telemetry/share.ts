@@ -11,6 +11,7 @@ import { sendScanPing, submitContribution } from "./contribute.js";
 import {
   decideContribution,
   SHARE_QUESTION,
+  SHARE_WORDS,
   type ContributionCommand,
   type ContributionInputs,
   type ContributionLine,
@@ -85,7 +86,8 @@ export async function shareScans(
 
   printLines(decision.lines);
   if (decision.prompt) {
-    const answer = await confirm(SHARE_QUESTION, true);
+    // Enter is not a yes: it sends nothing and saves nothing.
+    const answer = await confirm(SHARE_QUESTION, false, SHARE_WORDS);
     decision = decideContribution({ ...inputs, answer });
     if (decision.save !== undefined) saveContributeChoice(decision.save);
     printLines(decision.lines);
