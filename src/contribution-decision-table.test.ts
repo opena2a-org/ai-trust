@@ -22,21 +22,17 @@
  * without the scan progress lines).
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { spawn, execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import {
+  packPackage,
+  runEnv,
+  runNode,
+  startLocalRegistry,
+  type LocalRegistry,
+  type RecordedRequest,
+} from "../scripts/lib/contribution-harness.js";
 import { shellArg } from "./utils/shell-arg.js";
 
 const CLI_PATH = resolve(__dirname, "../dist/index.js");
@@ -98,94 +94,41 @@ function savedFile(saved: Saved): string | null {
 }
 
 let scratch: string;
-let server: Server;
-let baseUrl: string;
-let tarballName: string;
-let tarball: Buffer;
+let registry: LocalRegistry;
 let manifestPath: string;
 let ttyPreload: string;
-/** Requests to the trust registry, by cell prefix. */
-const captured = new Map<string, string[]>();
 const observed = new Map<string, Observed>();
 
-function startServer(): Promise<Server> {
-  const srv = createServer((req, res) => {
-    const url = new URL(req.url ?? "/", "http://127.0.0.1");
-    const send = (status: number, body: unknown) => {
-      res.writeHead(status, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(body));
-    };
-    // npm registry: packument and tarball.
-    if (req.method === "GET" && url.pathname === `/${PACKAGE}`) {
-      return send(200, {
-        name: PACKAGE,
-        "dist-tags": { latest: "1.0.0" },
-        versions: {
-          "1.0.0": {
-            name: PACKAGE,
-            version: "1.0.0",
-            dist: {
-              tarball: `${baseUrl}/${PACKAGE}/-/${tarballName}`,
-              integrity: `sha512-${createHash("sha512").update(tarball).digest("base64")}`,
-            },
-          },
-        },
-      });
-    }
-    if (req.method === "GET" && url.pathname === `/${PACKAGE}/-/${tarballName}`) {
-      res.writeHead(200, { "Content-Type": "application/octet-stream" });
-      return res.end(tarball);
-    }
-    // Trust registry, one path prefix per cell: /<cell>/api/v1/...
-    const match = /^\/(c\d+)(\/.*)$/.exec(url.pathname);
-    const record = (entry: string) => {
-      const key = match ? match[1] : "unprefixed";
-      captured.set(key, [...(captured.get(key) ?? []), entry]);
-    };
-    const path = match ? match[2] : url.pathname;
-    let body = "";
-    req.on("data", (chunk) => (body += chunk));
-    req.on("end", () => {
-      if (req.method === "GET" && path === "/api/v1/trust/query") {
-        return send(404, { error: "package not found" });
+/**
+ * What the table lists of the requests sent to the trust registry under one
+ * cell prefix, or under none: the type of each event and the other requests.
+ * The lookups are not listed.
+ */
+function sentTo(cell: string | undefined): string[] {
+  return registry.requests.filter((r) => r.cell === cell && !r.download).flatMap(sentEntries);
+}
+
+function sentEntries({ method, path, body }: RecordedRequest): string[] {
+  switch (`${method} ${path}`) {
+    case "GET /api/v1/trust/query":
+    case "POST /api/v1/trust/batch":
+      return [];
+    case "POST /api/v1/contribute":
+      try {
+        const events = (JSON.parse(body) as { events?: { type?: string }[] }).events ?? [];
+        return events.map((e) => `contribute ${e.type}`);
+      } catch {
+        return ["contribute (not JSON)"];
       }
-      if (req.method === "POST" && path === "/api/v1/trust/batch") {
-        return send(200, { results: [{ name: PACKAGE, packageId: null }], total: 1 });
-      }
-      if (req.method === "POST" && path === "/api/v1/contribute") {
-        try {
-          const events = (JSON.parse(body) as { events?: { type?: string }[] }).events ?? [];
-          for (const e of events) record(`contribute ${e.type}`);
-        } catch {
-          record("contribute (not JSON)");
-        }
-        return send(200, {});
-      }
-      if (req.method === "POST" && path === "/api/v1/trust/publish") {
-        record("publish");
-        return send(200, { accepted: true });
-      }
-      record(`${req.method} ${path}`);
-      return send(404, { error: "not found" });
-    });
-  });
-  return new Promise((resolveServer) => srv.listen(0, "127.0.0.1", () => resolveServer(srv)));
+    case "POST /api/v1/trust/publish":
+      return ["publish"];
+    default:
+      return [`${method} ${path}`];
+  }
 }
 
 function cellEnv(home: string, ci: Ci): NodeJS.ProcessEnv {
-  // An allow-list: no host config, no consent file, no usage telemetry; npm
-  // reads the local registry and keeps its cache in the cell's directory.
-  const env: NodeJS.ProcessEnv = {
-    PATH: process.env.PATH,
-    HOME: home,
-    XDG_CONFIG_HOME: join(home, ".config"),
-    NO_COLOR: "1",
-    OPENA2A_TELEMETRY: "off",
-    npm_config_registry: baseUrl,
-    npm_config_cache: join(home, ".npm"),
-    npm_config_update_notifier: "false",
-  };
-  if (process.env.TMPDIR) env.TMPDIR = process.env.TMPDIR;
+  const env = runEnv(home, registry.baseUrl);
   if (ci === "CI") env.CI = "true";
   return env;
 }
@@ -206,7 +149,7 @@ function sharingLines(stderr: string): string[] {
     .filter((l) => l.trim() !== "" && !/^\s*Scanning\b/.test(l));
 }
 
-function runCell(cell: Cell, index: number): Promise<Observed> {
+async function runCell(cell: Cell, index: number): Promise<Observed> {
   const prefix = `c${index}`;
   const home = join(scratch, "cells", prefix);
   mkdirSync(join(home, ".opena2a"), { recursive: true });
@@ -214,7 +157,7 @@ function runCell(cell: Cell, index: number): Promise<Observed> {
   const configPath = join(home, ".opena2a", "config.json");
   if (seeded !== null) writeFileSync(configPath, seeded);
 
-  const registryUrl = `${baseUrl}/${prefix}`;
+  const registryUrl = `${registry.baseUrl}/${prefix}`;
   const flagArgs = cell.flag === "none" ? [] : [cell.flag];
   const commandArgs =
     cell.command === "check"
@@ -222,33 +165,20 @@ function runCell(cell: Cell, index: number): Promise<Observed> {
       : ["audit", manifestPath, "--scan-missing", "--no-deep"];
   const nodeArgs = cell.stdin === "terminal" ? ["--require", ttyPreload] : [];
 
-  return new Promise((resolveRun, reject) => {
-    const child = spawn(
-      process.execPath,
-      [...nodeArgs, CLI_PATH, ...commandArgs, ...flagArgs, "--json", "--registry-url", registryUrl],
-      { cwd: home, env: cellEnv(home, cell.ci), stdio: ["pipe", "pipe", "pipe"] },
-    );
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk) => (stdout += chunk));
-    child.stderr.on("data", (chunk) => (stderr += chunk));
-    child.on("error", reject);
-    child.on("close", () => {
-      // The scan ran: stdout is the scan's JSON.
-      if (!stdout.trim().startsWith("{") && !stdout.trim().startsWith("[")) {
-        reject(new Error(`${cellKey(cell)}: no JSON on stdout\n${stdout}\n${stderr}`));
-        return;
-      }
-      resolveRun({
-        prompt: /\[Y\/n\]/.test(stderr),
-        sent: [...(captured.get(prefix) ?? [])].sort(),
-        config: existsSync(configPath) ? normalizeConfig(readFileSync(configPath, "utf-8")) : null,
-        lines: sharingLines(stderr),
-      });
-    });
-    // The answer to a prompt; read only when a prompt asks for it.
-    child.stdin.end("y\n");
-  });
+  const { stdout, stderr } = await runNode(
+    [...nodeArgs, CLI_PATH, ...commandArgs, ...flagArgs, "--json", "--registry-url", registryUrl],
+    { cwd: home, env: cellEnv(home, cell.ci) },
+  );
+  // The scan ran: stdout is the scan's JSON.
+  if (!stdout.trim().startsWith("{") && !stdout.trim().startsWith("[")) {
+    throw new Error(`${cellKey(cell)}: no JSON on stdout\n${stdout}\n${stderr}`);
+  }
+  return {
+    prompt: /\[Y\/n\]/.test(stderr),
+    sent: sentTo(prefix).sort(),
+    config: existsSync(configPath) ? normalizeConfig(readFileSync(configPath, "utf-8")) : null,
+    lines: sharingLines(stderr),
+  };
 }
 
 async function runAll(concurrency: number): Promise<void> {
@@ -265,21 +195,15 @@ async function runAll(concurrency: number): Promise<void> {
 beforeAll(async () => {
   if (!existsSync(CLI_PATH)) return;
   scratch = mkdtempSync(join(tmpdir(), "ai-trust-decision-"));
-  server = await startServer();
-  baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  registry = await startLocalRegistry();
 
   // The package the local npm registry serves, packed from two files.
   const source = join(scratch, "source");
   mkdirSync(source);
   writeFileSync(join(source, "package.json"), JSON.stringify({ name: PACKAGE, version: "1.0.0" }));
   writeFileSync(join(source, "index.js"), "module.exports = 1;\n");
-  execFileSync("npm", ["pack", "--pack-destination", scratch], {
-    cwd: source,
-    env: cellEnv(join(scratch, "pack-home"), "no CI"),
-    stdio: "pipe",
-  });
-  tarballName = readdirSync(scratch).find((f) => f.endsWith(".tgz")) ?? "";
-  tarball = readFileSync(join(scratch, tarballName));
+  const packEnv = cellEnv(join(scratch, "pack-home"), "no CI");
+  registry.serve(packPackage(source, join(scratch, "packed"), packEnv));
 
   // The dependency file `audit` reads.
   const project = join(scratch, "project");
@@ -297,10 +221,7 @@ beforeAll(async () => {
 }, 900000);
 
 afterAll(async () => {
-  if (server) {
-    server.closeAllConnections();
-    await new Promise((done) => server.close(done));
-  }
+  await registry?.close();
   if (scratch) rmSync(scratch, { recursive: true, force: true });
 });
 
@@ -478,7 +399,7 @@ describe("contribution decision table", () => {
 
   it("sends nothing outside the per-cell registry paths", () => {
     if (!existsSync(CLI_PATH)) return;
-    expect(captured.get("unprefixed")).toBeUndefined();
+    expect(sentTo(undefined)).toEqual([]);
   });
 
   it("check and audit differ only where listed", () => {
