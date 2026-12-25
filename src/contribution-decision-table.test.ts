@@ -17,6 +17,9 @@
  * terminal, so a terminal is a preload that sets it, and a prompt is
  * answered "y".
  *
+ * The cell where `audit` asks is run again with each other answer: Enter
+ * alone, "once", "n", and a reply that is none of them (ANSWER_TABLE).
+ *
  * Per cell: whether a prompt appeared, the events that reached the registry,
  * the config file after the run, and the lines printed about sharing (stderr
  * without the scan progress lines).
@@ -49,6 +52,8 @@ type Flag = "--contribute" | "--no-contribute" | "none";
 type Saved = "absent" | "true" | "false" | '"true"' | '"false"' | "invalid";
 type Stdin = "terminal" | "pipe";
 type Ci = "CI" | "no CI";
+/** The line typed at a prompt; "" is Enter alone. */
+type Reply = "y" | "" | "once" | "n" | "maybe";
 
 const COMMANDS: CommandName[] = ["check", "audit"];
 const FLAGS: Flag[] = ["--contribute", "--no-contribute", "none"];
@@ -73,10 +78,13 @@ interface Cell {
   saved: Saved;
   stdin: Stdin;
   ci: Ci;
+  /** The answer to a prompt; "y" when left out. */
+  reply?: Reply;
 }
 
 function cellKey(c: Cell): string {
-  return `${c.command} | ${c.flag} | saved ${c.saved} | ${c.stdin} | ${c.ci}`;
+  const key = `${c.command} | ${c.flag} | saved ${c.saved} | ${c.stdin} | ${c.ci}`;
+  return c.reply === undefined ? key : `${key} | answer ${JSON.stringify(c.reply)}`;
 }
 
 const CELLS: Cell[] = [];
@@ -85,6 +93,13 @@ for (const command of COMMANDS)
     for (const saved of SAVED)
       for (const stdin of STDINS)
         for (const ci of CIS) CELLS.push({ command, flag, saved, stdin, ci });
+
+/** `audit` on a terminal with no flag: the cell that asks, once per other answer. */
+const ANSWER_CELLS: Cell[] = [];
+for (const saved of ["absent", "invalid"] as Saved[])
+  for (const reply of ["", "once", "n", "maybe"] as Reply[])
+    ANSWER_CELLS.push({ command: "audit", flag: "none", saved, stdin: "terminal", ci: "no CI", reply });
+const ALL_CELLS: Cell[] = [...CELLS, ...ANSWER_CELLS];
 
 function savedFile(saved: Saved): string | null {
   switch (saved) {
@@ -200,7 +215,7 @@ function sharingLines(stderr: string): string[] {
   return stderr
     // A prompt's question is not followed by a newline: the answer is read
     // from stdin, which is not echoed here.
-    .replace(/\[Y\/n\] /g, "[Y/n]\n")
+    .replace(/\[y\/N\/once\] /g, "[y/N/once]\n")
     .split("\n")
     .map((l) => l.trimEnd())
     .filter((l) => l.trim() !== "" && !/^\s*Scanning\b/.test(l));
@@ -240,23 +255,23 @@ function runCell(cell: Cell, index: number): Promise<Observed> {
         return;
       }
       resolveRun({
-        prompt: /\[Y\/n\]/.test(stderr),
+        prompt: /\[y\/N\/once\]/.test(stderr),
         sent: [...(captured.get(prefix) ?? [])].sort(),
         config: existsSync(configPath) ? normalizeConfig(readFileSync(configPath, "utf-8")) : null,
         lines: sharingLines(stderr),
       });
     });
     // The answer to a prompt; read only when a prompt asks for it.
-    child.stdin.end("y\n");
+    child.stdin.end(`${cell.reply ?? "y"}\n`);
   });
 }
 
 async function runAll(concurrency: number): Promise<void> {
   let next = 0;
   const worker = async () => {
-    while (next < CELLS.length) {
+    while (next < ALL_CELLS.length) {
       const index = next++;
-      observed.set(cellKey(CELLS[index]), await runCell(CELLS[index], index));
+      observed.set(cellKey(ALL_CELLS[index]), await runCell(ALL_CELLS[index], index));
     }
   };
   await Promise.all(Array.from({ length: concurrency }, worker));
@@ -311,12 +326,26 @@ const PING_SUMMARY_AND_PUBLISH = ["contribute scan_ping", "contribute scan_resul
 const SUMMARY_AND_PUBLISH = ["contribute scan_result", "publish"];
 
 // The lines printed about sharing.
-const ASKED = [
+/** What `audit` prints before the question, and the question. */
+const BEFORE_THE_QUESTION = [
   "  You just scanned 1 package(s) with no community trust data.",
-  "  Sharing pseudonymous results helps other developers make informed decisions.",
-  "Share these scans with the community? [Y/n]",
-  "  (Future scans will auto-share. Change: ai-trust config contribute off)",
+  "  Sharing sends, for each package: its name, version and ecosystem; its score, maximum score and verdict; the project type; the counts of checks run, passed and failed by severity; for each check the scanner lists, its ID, pass or fail, severity, category and attack class; the tool name and version; and the times of the scan and of the upload. No file path, source code or finding text is sent.",
+  "  y: sends them with a contributor token, a hash of the hostname, the username and a random salt kept on this machine, and saves a yes in ~/.opena2a/config.json, which turns sharing on for later scans by ai-trust, hackmyagent and opena2a-cli on this machine.",
+  "  once: sends this run's scans without that token and saves no choice.",
+  "  n: sends nothing and saves a no in the same file, so audit does not ask again.",
+  "  Enter: sends nothing and saves no choice.",
+  "  What comes back: nothing to this run. The registry uses shared scans to calculate the trust scores it gives for these packages.",
 ];
+const QUESTION = "Share these scans with the community? [y/N/once]";
+/** The answer "y". */
+const ASKED = [
+  ...BEFORE_THE_QUESTION,
+  QUESTION,
+  "  Sharing is on for ai-trust, hackmyagent and opena2a-cli. Turn it off: ai-trust config contribute off",
+];
+const ASKED_ONCE = [...BEFORE_THE_QUESTION, QUESTION, "  No choice is saved."];
+const ASKED_NO = [...BEFORE_THE_QUESTION, QUESTION];
+const ASKED_ENTER = [...BEFORE_THE_QUESTION, QUESTION, "  Nothing is sent and no choice is saved."];
 /** Stands for the package.json `audit` read, as a shell word; see expectedFor. */
 const MANIFEST = "<manifest>";
 const HOW_TO_SHARE = [
@@ -331,7 +360,7 @@ const SAVED_IN_RUN = { consentedAt: "<run>", decidedAt: "<run>" };
 function sharedFile(
   enabled: unknown,
   scanCount: number,
-  marks: { consentedAt?: string; decidedAt?: string } = {},
+  marks: { consentedAt?: string; decidedAt?: string; dismissedAt?: string } = {},
 ): string {
   return (
     JSON.stringify(
@@ -346,7 +375,7 @@ function sharedFile(
         registry: { url: "" },
         llm: { enabled: false, consentedAt: null, consentVersion: "1.0" },
         preferences: { rememberedChoices: {} },
-        telemetry: { scanCount, contributePromptDismissedAt: null },
+        telemetry: { scanCount, contributePromptDismissedAt: marks.dismissedAt ?? null },
       },
       null,
       2,
@@ -438,7 +467,34 @@ const TABLE: Row[] = [
   ["audit", "none", "invalid", "pipe", false, NONE, savedFile("invalid"), HOW_TO_SHARE],
 ];
 
+/**
+ * Observed for each other answer to the question, with no file saved and
+ * with a file that is not JSON. Enter alone and a reply that is none of y, n
+ * and once send nothing and leave the config file as it was. "once" sends
+ * the summary and the per-check results and leaves the file as it was: no
+ * choice and no scan count. "n" sends nothing and saves the no.
+ */
+type AnswerRow = [Saved, Reply, string[], string | null, string[]];
+const SAVED_NO = { decidedAt: "<run>", dismissedAt: "<run>" };
+const ANSWER_TABLE: AnswerRow[] = [
+  // saved, answer, reached the registry, config after, lines
+  ["absent", "", NONE, savedFile("absent"), ASKED_ENTER],
+  ["absent", "once", SUMMARY_AND_PUBLISH, savedFile("absent"), ASKED_ONCE],
+  ["absent", "n", NONE, sharedFile(false, 0, SAVED_NO), ASKED_NO],
+  ["absent", "maybe", NONE, savedFile("absent"), ASKED_ENTER],
+  ["invalid", "", NONE, savedFile("invalid"), ASKED_ENTER],
+  ["invalid", "once", SUMMARY_AND_PUBLISH, savedFile("invalid"), ASKED_ONCE],
+  ["invalid", "n", NONE, sharedFile(false, 0, SAVED_NO), ASKED_NO],
+  ["invalid", "maybe", NONE, savedFile("invalid"), ASKED_ENTER],
+];
+
 function expectedFor(cell: Cell): Observed {
+  if (cell.reply !== undefined) {
+    const answerRow = ANSWER_TABLE.find(([saved, reply]) => saved === cell.saved && reply === cell.reply);
+    if (!answerRow) throw new Error(`no row for ${cellKey(cell)}`);
+    const [, , sent, config, lines] = answerRow;
+    return { prompt: true, sent, config, lines };
+  }
   const row = TABLE.find(
     ([command, flag, saved, stdin]) =>
       command === cell.command && flag === cell.flag && saved === cell.saved && stdin === cell.stdin,
@@ -468,12 +524,54 @@ describe("contribution decision table", () => {
   it("dist/index.js exists and every cell has a row", () => {
     expect(existsSync(CLI_PATH)).toBe(true);
     expect(TABLE).toHaveLength(CELLS.length / CIS.length);
-    for (const cell of CELLS) expect(() => expectedFor(cell)).not.toThrow();
+    expect(ANSWER_TABLE).toHaveLength(ANSWER_CELLS.length);
+    for (const cell of ALL_CELLS) expect(() => expectedFor(cell)).not.toThrow();
   });
 
-  it.each(CELLS.map((cell) => [cellKey(cell), cell] as const))("%s", (_key, cell) => {
+  it.each(ALL_CELLS.map((cell) => [cellKey(cell), cell] as const))("%s", (_key, cell) => {
     if (!existsSync(CLI_PATH)) return;
     expect(observed.get(cellKey(cell))).toEqual(expectedFor(cell));
+  });
+
+  it("an empty answer sends nothing and saves nothing", () => {
+    if (!existsSync(CLI_PATH)) return;
+    const cell: Cell = { command: "audit", flag: "none", saved: "absent", stdin: "terminal", ci: "no CI", reply: "" };
+    const run = observed.get(cellKey(cell));
+    expect(run?.prompt).toBe(true);
+    expect(run?.sent).toEqual([]);
+    expect(run?.config).toBeNull();
+  });
+
+  it("the answer once sends this run's scans and saves nothing", () => {
+    if (!existsSync(CLI_PATH)) return;
+    const cell: Cell = { command: "audit", flag: "none", saved: "absent", stdin: "terminal", ci: "no CI", reply: "once" };
+    const run = observed.get(cellKey(cell));
+    expect(run?.prompt).toBe(true);
+    expect(run?.sent).toEqual(["contribute scan_result", "publish"]);
+    expect(run?.config).toBeNull();
+  });
+
+  it("the lines printed before the question name the three tools a yes turns sharing on for", () => {
+    if (!existsSync(CLI_PATH)) return;
+    for (const cell of ANSWER_CELLS) {
+      const lines = observed.get(cellKey(cell))?.lines ?? [];
+      const before = lines.slice(0, lines.indexOf(QUESTION)).join("\n");
+      expect(lines).toContain(QUESTION);
+      expect(before).toContain(
+        "turns sharing on for later scans by ai-trust, hackmyagent and opena2a-cli on this machine",
+      );
+    }
+  });
+
+  it("no command asks without a terminal, under a flag, or in check", () => {
+    if (!existsSync(CLI_PATH)) return;
+    for (const cell of CELLS) {
+      if (cell.command === "audit" && cell.flag === "none" && cell.stdin === "terminal") continue;
+      expect({ cell: cellKey(cell), prompt: observed.get(cellKey(cell))?.prompt }).toEqual({
+        cell: cellKey(cell),
+        prompt: false,
+      });
+    }
   });
 
   it("sends nothing outside the per-cell registry paths", () => {

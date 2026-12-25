@@ -1501,8 +1501,8 @@ describe("audit command", () => {
     beforeEach(() => {
       savedIsTTY = process.stdin.isTTY;
       Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
-      // The user presses Enter, which accepts the prompt's default (yes).
-      vi.mocked(confirm).mockResolvedValue(true);
+      // The user answers y.
+      vi.mocked(confirm).mockResolvedValue("yes" as never);
       vi.mocked(readContributeChoice).mockReturnValue(undefined);
       vi.mocked(parseDependencyFile).mockResolvedValue([{ name: "tty-pkg" }]);
       mockPublishScan.mockResolvedValue({ accepted: true });
@@ -1542,8 +1542,61 @@ describe("audit command", () => {
       const program = createProgram();
       await program.parseAsync(["node", "test", "audit", "package.json", "--scan-missing"]);
 
-      expect(confirm).toHaveBeenCalledWith("Share these scans with the community?", true);
+      // Enter is not a yes, and once is a third answer.
+      expect(confirm).toHaveBeenCalledWith("Share these scans with the community?", false, ["once"]);
+      expect(saveContributeChoice).toHaveBeenCalledWith(true);
       expect(mockPublishScan).toHaveBeenCalledOnce();
+    });
+
+    it("says before the question that a yes turns sharing on for later scans by the three tools", async () => {
+      let printedBeforeTheQuestion = "";
+      vi.mocked(confirm).mockImplementation((async () => {
+        printedBeforeTheQuestion = consoleErrSpy.mock.calls.map((c) => String(c[0])).join("\n");
+        return "yes";
+      }) as never);
+
+      const program = createProgram();
+      await program.parseAsync(["node", "test", "audit", "package.json", "--scan-missing"]);
+
+      expect(printedBeforeTheQuestion).toContain(
+        "turns sharing on for later scans by ai-trust, hackmyagent and opena2a-cli on this machine",
+      );
+      expect(printedBeforeTheQuestion).toContain("Sharing sends, for each package:");
+      expect(printedBeforeTheQuestion).toContain("What comes back:");
+    });
+
+    it("Enter shares nothing and saves no choice", async () => {
+      vi.mocked(confirm).mockResolvedValue("" as never);
+
+      const program = createProgram();
+      await program.parseAsync(["node", "test", "audit", "package.json", "--scan-missing"]);
+
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(saveContributeChoice).not.toHaveBeenCalled();
+      expect(submitBatch).not.toHaveBeenCalled();
+      expect(mockPublishScan).not.toHaveBeenCalled();
+      expect(sendScanPing).not.toHaveBeenCalled();
+    });
+
+    it("once shares this run's scans and saves no choice", async () => {
+      vi.mocked(confirm).mockResolvedValue("once" as never);
+
+      const program = createProgram();
+      await program.parseAsync(["node", "test", "audit", "package.json", "--scan-missing"]);
+
+      expect(saveContributeChoice).not.toHaveBeenCalled();
+      expect(submitBatch).toHaveBeenCalledOnce();
+      expect(mockPublishScan).toHaveBeenCalledOnce();
+    });
+
+    it("n shares nothing and saves the no", async () => {
+      vi.mocked(confirm).mockResolvedValue("no" as never);
+
+      const program = createProgram();
+      await program.parseAsync(["node", "test", "audit", "package.json", "--scan-missing"]);
+
+      expect(saveContributeChoice).toHaveBeenCalledWith(false);
+      expect(mockPublishScan).not.toHaveBeenCalled();
     });
 
     it("does not ask again once the user has answered no, and shares nothing (#139)", async () => {
@@ -1560,12 +1613,14 @@ describe("audit command", () => {
       expect(sendScanPing).not.toHaveBeenCalled();
     });
 
-    it("calls shared results pseudonymous, not anonymized, because each carries a per-device token (#139)", async () => {
+    it("names the per-device contributor token a yes sends, and does not call shared results anonymized (#139)", async () => {
       const program = createProgram();
       await program.parseAsync(["node", "test", "audit", "package.json", "--scan-missing"]);
 
       const stderr = consoleErrSpy.mock.calls.map((c) => String(c[0])).join("\n");
-      expect(stderr).toContain("pseudonymous");
+      expect(stderr).toContain(
+        "a contributor token, a hash of the hostname, the username and a random salt kept on this machine",
+      );
       expect(stderr).not.toMatch(/anonymi[sz]ed|anonymous/i);
     });
 
