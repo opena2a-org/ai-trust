@@ -6,7 +6,34 @@ Time: 3 min.
 
 ### 1. Enable contribution
 
-`ai-trust check` never asks whether to share: it shares a scan only when contribution is enabled or you pass `--contribute`. `ai-trust audit` on a terminal asks after it scans packages that the registry does not have, unless contribution is already enabled, you answered no to that question or ran `ai-trust config contribute off`, or you pass `--contribute` or `--no-contribute`. It saves your answer in `~/.opena2a/config.json`. The setting is shared across all OpenA2A tools (opena2a-cli, hackmyagent, ai-trust). A no saved by ai-trust 0.7.6, or an off saved by hackmyagent, carries no mark of a choice. ai-trust reads it as a no, and marks it, when it finds it with fewer than three scans counted in that file; from the third counted scan on it looks the same as no choice at all, so `audit` still asks. An off saved by `opena2a config contribute off` carries no mark either. When no choice was saved before it, ai-trust reads it as no choice whatever the scan count, so `audit` still asks; after a choice saved through ai-trust, it reads as off. Answering the question or running `ai-trust config contribute off` records the choice.
+`ai-trust check` never asks whether to share: it shares a scan only when contribution is enabled or you pass `--contribute`. `ai-trust audit` on a terminal asks after it scans packages that the registry does not have, unless contribution is already enabled, you answered no to that question or ran `ai-trust config contribute off`, or you pass `--contribute` or `--no-contribute`. It saves a yes or a no in `~/.opena2a/config.json`. The setting is shared across all OpenA2A tools (opena2a-cli, hackmyagent, ai-trust), so a yes also turns sharing on for later scans by hackmyagent and opena2a-cli on this machine. A no saved by ai-trust 0.7.6, or an off saved by hackmyagent, carries no mark of a choice. ai-trust reads it as a no, and marks it, when it finds it with fewer than three scans counted in that file; from the third counted scan on it looks the same as no choice at all, so `audit` still asks. An off saved by `opena2a config contribute off` carries no mark either. When no choice was saved before it, ai-trust reads it as no choice whatever the scan count, so `audit` still asks; after a choice saved through ai-trust, it reads as off. Answering the question with `y` or `n`, or running `ai-trust config contribute off`, records the choice.
+
+Before the question, `audit` prints what is sent, what each answer does and what comes back. After a scan of two packages it prints these lines, the last of them the question:
+
+> You just scanned 2 package(s) with no community trust data.
+>
+> Sharing sends, for each package: its name, version and ecosystem; its score, maximum score and verdict; the project type; the counts of checks run, passed and failed by severity; for each check the scanner lists, its ID, pass or fail, severity, category and attack class; the tool name and version; and the times of the scan and of the upload. No file path, source code or finding text is sent.
+>
+> y: sends them with a contributor token, a hash of the hostname, the username and a random salt kept on this machine, and saves a yes in ~/.opena2a/config.json, which turns sharing on for later scans by ai-trust, hackmyagent and opena2a-cli on this machine.
+>
+> once: sends this run's scans without that token and saves no choice.
+>
+> n: sends nothing and saves a no in the same file, so audit does not ask again.
+>
+> Enter: sends nothing and saves no choice.
+>
+> What comes back: nothing to this run. The registry uses shared scans to calculate the trust scores it gives for these packages.
+>
+> Share these scans with the community? [y/N/once]
+
+| Answer | Scans of this run | Saved in `~/.opena2a/config.json` | Line printed after it |
+|---|---|---|---|
+| `y` or `yes` | sent, with the contributor token | a yes, for ai-trust, hackmyagent and opena2a-cli | `Sharing is on for ai-trust, hackmyagent and opena2a-cli. Turn it off: ai-trust config contribute off` |
+| `once` | sent, without the contributor token | nothing: no choice and no scan count | `No choice is saved.` |
+| `n` or `no` | not sent | a no, so `audit` does not ask again | none |
+| Enter, or any other reply | not sent | nothing | `Nothing is sent and no choice is saved.` |
+
+Enter alone is not a yes. After `once`, after Enter and after a reply that is none of these, `audit` asks again the next time it would ask.
 
 To save the preference up front:
 
@@ -22,7 +49,7 @@ Check the saved choice at any time:
 ai-trust config contribute status
 ```
 
-To contribute a single scan without saving a preference (non-interactive shells and CI), pass `--contribute`:
+To contribute a single scan without saving a preference (non-interactive shells and CI), pass `--contribute`; at the question `audit` asks on a terminal, the answer `once` does the same for that run:
 
 ```bash
 ai-trust check some-package --contribute
@@ -98,7 +125,7 @@ Every scan you run can improve trust data for the entire community. A contribute
 
 The bundled scanner (hackmyagent) sends no telemetry or scan results of its own during an ai-trust scan: ai-trust keeps your saved choice out of its reach, so the choice decides only what ai-trust shares. ai-trust also runs the scanner without `ANTHROPIC_API_KEY`, so the scanner sends no file to any LLM provider. [What data is shared](#4-what-data-is-shared-and-what-is-not) lists the fields.
 
-No scan results are shared until you opt in. `check` never asks: after a few scans without a choice, it prints a tip on how to opt in. `audit` on a terminal asks whether to share after it scans packages the registry does not have, unless contribution is already on, you answered no to that question or ran `ai-trust config contribute off`, or you pass `--contribute` or `--no-contribute`. A no saved by ai-trust 0.7.6 or an off saved by hackmyagent counts as a no when ai-trust finds it with fewer than three scans counted; after that it looks like no choice, so `audit` still asks. An off saved by `opena2a config contribute off` looks like no choice whatever the scan count when no choice was saved before it, so `audit` still asks after it too. Answering the question or running `ai-trust config contribute off` records the choice. A global choice is saved in `~/.opena2a/config.json` and shared across all OpenA2A tools (`opena2a-cli`, `hackmyagent`).
+No scan results are shared until you opt in. `check` never asks: after a few scans without a choice, it prints a tip on how to opt in. `audit` on a terminal asks whether to share after it scans packages the registry does not have, unless contribution is already on, you answered no to that question or ran `ai-trust config contribute off`, or you pass `--contribute` or `--no-contribute`. A no saved by ai-trust 0.7.6 or an off saved by hackmyagent counts as a no when ai-trust finds it with fewer than three scans counted; after that it looks like no choice, so `audit` still asks. An off saved by `opena2a config contribute off` looks like no choice whatever the scan count when no choice was saved before it, so `audit` still asks after it too. Before the question `audit` prints what is sent and what each answer does. `y` shares the scans and saves a yes, which also turns sharing on for later scans by hackmyagent and opena2a-cli; `once` shares the scans of that run and saves nothing; `n` shares nothing and saves the no; Enter shares nothing and saves nothing. Answering `y` or `n`, or running `ai-trust config contribute off`, records the choice. A global choice is saved in `~/.opena2a/config.json` and shared across all OpenA2A tools (`opena2a-cli`, `hackmyagent`).
 
 ```bash
 ai-trust check @modelcontextprotocol/server-filesystem --contribute   # contribute for this scan (non-interactive / CI)

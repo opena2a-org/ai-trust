@@ -7,7 +7,15 @@
  * the choice saved, whether ai-trust counted the scan, and the lines.
  */
 import { describe, it, expect } from "vitest";
-import { decideContribution, SHARE_QUESTION, type ContributionCommand } from "./decision.js";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import {
+  decideContribution,
+  SHARE_QUESTION,
+  SHARE_WORDS,
+  type ContributionCommand,
+  type ShareAnswer,
+} from "./decision.js";
 
 type Flag = "--contribute" | "--no-contribute" | "none";
 type Saved = "absent" | "true" | "false" | '"true"' | '"false"' | "invalid";
@@ -32,11 +40,20 @@ const READING: Record<Saved, boolean | undefined> = {
 /** The dependency file `audit` read in the table's runs; `check` reads none. */
 const FILE = "package.json";
 
-const ASKED = [
+/** The lines `audit` prints before the question, for one package scanned. */
+const BEFORE_THE_QUESTION = [
   "  You just scanned 1 package(s) with no community trust data.",
-  "  Sharing pseudonymous results helps other developers make informed decisions.",
-  "  (Future scans will auto-share. Change: ai-trust config contribute off)",
+  "  Sharing sends, for each package: its name, version and ecosystem; its score, maximum score and verdict; the project type; the counts of checks run, passed and failed by severity; for each check the scanner lists, its ID, pass or fail, severity, category and attack class; the tool name and version; and the times of the scan and of the upload. No file path, source code or finding text is sent.",
+  "  y: sends them with a contributor token, a hash of the hostname, the username and a random salt kept on this machine, and saves a yes in ~/.opena2a/config.json, which turns sharing on for later scans by ai-trust, hackmyagent and opena2a-cli on this machine.",
+  "  once: sends this run's scans without that token and saves no choice.",
+  "  n: sends nothing and saves a no in the same file, so audit does not ask again.",
+  "  Enter: sends nothing and saves no choice.",
+  "  What comes back: nothing to this run. The registry uses shared scans to calculate the trust scores it gives for these packages.",
 ];
+const AFTER_YES = "  Sharing is on for ai-trust, hackmyagent and opena2a-cli. Turn it off: ai-trust config contribute off";
+const AFTER_ONCE = "  No choice is saved.";
+const AFTER_ENTER = "  Nothing is sent and no choice is saved.";
+const ASKED = [...BEFORE_THE_QUESTION, AFTER_YES];
 const HOW_TO_SHARE = [
   "  1 package(s) scanned for the first time. Share with the community:",
   `    ai-trust audit ${FILE} --scan-missing --contribute`,
@@ -131,7 +148,7 @@ describe("decideContribution", () => {
     };
     const first = decideContribution(inputs);
     // The answer the table gives a prompt is "y".
-    const last = first.prompt ? decideContribution({ ...inputs, answer: true }) : first;
+    const last = first.prompt ? decideContribution({ ...inputs, answer: "yes" }) : first;
     const printed = [...first.lines, ...(first.prompt ? last.lines : [])]
       .map((l) => l.text)
       .filter((t) => t !== "");
@@ -150,16 +167,103 @@ describe("decideContribution", () => {
     expect(SHARE_QUESTION).toBe("Share these scans with the community?");
   });
 
-  it("saves a no and then shares, counts and prints nothing", () => {
-    const decision = decideContribution({
+  it("takes once besides yes and no", () => {
+    expect(SHARE_WORDS).toEqual(["once"]);
+  });
+
+  describe("the answers to the question", () => {
+    const answered = (answer: ShareAnswer) =>
+      decideContribution({
+        command: "audit",
+        flag: undefined,
+        saved: undefined,
+        interactive: true,
+        scanned: 1,
+        answer,
+      });
+
+    it("yes sends the scans, saves a yes and counts the scan", () => {
+      expect(answered("yes")).toEqual({
+        prompt: false,
+        send: true,
+        save: true,
+        lines: [{ text: AFTER_YES, style: "gray" }],
+        countScans: true,
+      });
+    });
+
+    it("once sends this run's scans and saves nothing: no choice and no scan count", () => {
+      const decision = answered("once");
+      expect(decision).toEqual({
+        prompt: false,
+        send: true,
+        lines: [{ text: AFTER_ONCE, style: "gray" }],
+        countScans: false,
+      });
+      expect("save" in decision).toBe(false);
+    });
+
+    it("no saves a no and then shares, counts and prints nothing", () => {
+      expect(answered("no")).toEqual({ prompt: false, send: false, save: false, lines: [], countScans: false });
+    });
+
+    it("Enter, the empty answer, sends nothing and saves nothing", () => {
+      const decision = answered("");
+      expect(decision).toEqual({
+        prompt: false,
+        send: false,
+        lines: [{ text: AFTER_ENTER, style: "gray" }],
+        countScans: false,
+      });
+      expect("save" in decision).toBe(false);
+    });
+  });
+
+  describe("the lines printed before the question", () => {
+    const before = decideContribution({
       command: "audit",
       flag: undefined,
       saved: undefined,
       interactive: true,
       scanned: 1,
-      answer: false,
+    }).lines.map((l) => l.text);
+
+    it("are these lines, between two blank lines", () => {
+      expect(before).toEqual(["", ...BEFORE_THE_QUESTION, ""]);
     });
-    expect(decision).toEqual({ prompt: false, send: false, save: false, lines: [], countScans: false });
+
+    it("name the three tools a yes turns sharing on for, and the file it is saved in", () => {
+      const yes = before.find((l) => l.startsWith("  y: ")) ?? "";
+      for (const tool of ["ai-trust", "hackmyagent", "opena2a-cli"]) expect(yes).toContain(tool);
+      expect(yes).toContain("later scans");
+      expect(yes).toContain("~/.opena2a/config.json");
+    });
+
+    it("say what is sent in one line, what each answer does and what comes back", () => {
+      expect(before.filter((l) => l.startsWith("  Sharing sends, for each package: "))).toHaveLength(1);
+      for (const start of ["  y: ", "  once: ", "  n: ", "  Enter: ", "  What comes back: "]) {
+        expect(before.filter((l) => l.startsWith(start))).toHaveLength(1);
+      }
+    });
+
+    it("are quoted line for line, with the question, in docs/use-cases/contribute-scans.md", () => {
+      const doc = readFileSync(resolve(__dirname, "../../docs/use-cases/contribute-scans.md"), "utf8");
+      const two = decideContribution({
+        command: "audit",
+        flag: undefined,
+        saved: undefined,
+        interactive: true,
+        scanned: 2,
+      }).lines.map((l) => l.text.trim());
+      const quoted = [...two.filter((l) => l !== ""), `${SHARE_QUESTION} [y/N/${SHARE_WORDS.join("/")}]`];
+      expect(doc).toContain(quoted.map((l) => `> ${l}`).join("\n>\n"));
+      for (const after of [AFTER_YES, AFTER_ONCE, AFTER_ENTER]) expect(doc).toContain(`\`${after.trim()}\``);
+    });
+
+    it("use none of the words that claim more than the fields listed", () => {
+      const text = [...before, AFTER_YES, AFTER_ONCE, AFTER_ENTER].join("\n");
+      expect(text).not.toMatch(/anonym|prevents|guarantees|compliant/i);
+    });
   });
 
   it("names the number of packages scanned", () => {
@@ -213,10 +317,12 @@ describe("decideContribution", () => {
 
   it("styles the lines as audit printed them", () => {
     const asked = decideContribution({ command: "audit", flag: undefined, saved: undefined, interactive: true, scanned: 1 });
-    expect(asked.lines.map((l) => l.style)).toEqual([undefined, "bold", "gray", undefined]);
+    expect(asked.lines.map((l) => l.style)).toEqual([
+      undefined, "bold", "gray", "gray", "gray", "gray", "gray", "gray", undefined,
+    ]);
     const howTo = decideContribution({ command: "audit", flag: undefined, saved: undefined, interactive: false, scanned: 1 });
     expect(howTo.lines.map((l) => l.style)).toEqual([undefined, "gray", "cyan"]);
-    const yes = decideContribution({ command: "audit", flag: undefined, saved: undefined, interactive: true, scanned: 1, answer: true });
+    const yes = decideContribution({ command: "audit", flag: undefined, saved: undefined, interactive: true, scanned: 1, answer: "yes" });
     expect(yes.lines.map((l) => l.style)).toEqual(["gray"]);
   });
 });
