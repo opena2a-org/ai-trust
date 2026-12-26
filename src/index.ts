@@ -21,6 +21,11 @@ import {
 } from "./utils/help-footer.js";
 import { helpDocsLine } from "./utils/help-docs.js";
 import { telemetryJson, unknownTelemetryActionJson } from "./utils/telemetry-json.js";
+import {
+  initHonouringDoNotTrack,
+  usageOffVariables,
+  type UsageOffVariable,
+} from "./telemetry/usage-gate.js";
 import { scanPingsSettled } from "./telemetry/contribute.js";
 import { readContributeChoice } from "./telemetry/opt-in.js";
 import { DEFAULT_REGISTRY_URL, registryUrlProblem } from "./utils/registry-url.js";
@@ -123,7 +128,7 @@ program.addHelpText("afterAll", ({ command }) => helpDocsLine(command));
 
 (async () => {
   // Tier-1 usage telemetry — default ON; opt-out via
-  // OPENA2A_TELEMETRY=off or `ai-trust telemetry off`. Mirrors the
+  // OPENA2A_TELEMETRY=off, DO_NOT_TRACK or `ai-trust telemetry off`. Mirrors the
   // pattern shipped in hackmyagent + opena2a-cli (parity).
   // Disclosure surfaces: README, --help footer, --version line, telemetry
   // subcommand, opena2a.org/telemetry.
@@ -133,12 +138,19 @@ program.addHelpText("afterAll", ({ command }) => helpDocsLine(command));
   // policy. ai-trust currently emits none; preserve that.
   const tele = await import("@opena2a/telemetry");
   const cliUi = await import("@opena2a/cli-ui");
-  await tele.init({ tool: TELEMETRY_TOOL, version: VERSION });
+  // The SDK reads its opt-out inside init, so init goes through the gate
+  // that turns usage telemetry off while DO_NOT_TRACK is set.
+  const initUsageTelemetry = () =>
+    initHonouringDoNotTrack(() => tele.init({ tool: TELEMETRY_TOOL, version: VERSION }));
+  await initUsageTelemetry();
 
   // Registered after init: the footer states the usage telemetry state that
-  // init resolved for this invocation, and the saved contribution choice,
-  // which is read only when the help is printed.
-  program.addHelpText("after", () => helpFooter(tele.status().enabled, readContributeChoice()));
+  // init resolved for this invocation, with the variables that keep it off,
+  // and the saved contribution choice, which is read only when the help is
+  // printed.
+  program.addHelpText("after", () =>
+    helpFooter(tele.status().enabled, readContributeChoice(), usageOffVariables()),
+  );
 
   // Stream-split --version (cli-ui 0.5.2): bare `ai-trust x.y.z` to stdout
   // (single parseable line), telemetry disclosure to stderr. Use a manual
@@ -194,14 +206,19 @@ program.addHelpText("afterAll", ({ command }) => helpDocsLine(command));
         action as Parameters<typeof cliUi.runTelemetryCommand>[0],
         telemetryInput,
       );
-      let keptOffByVariable = false;
+      const offVariables = usageOffVariables();
+      let keptOffBy: UsageOffVariable[] | undefined;
       if (action === "on") {
-        // setOptOut marks this run on, but OPENA2A_TELEMETRY=off wins over the
-        // saved choice on every run; init resolves the state in effect again.
-        await tele.init({ tool: TELEMETRY_TOOL, version: VERSION });
+        // setOptOut marks this run on, but OPENA2A_TELEMETRY=off and
+        // DO_NOT_TRACK win over the saved choice on every run; init resolves
+        // the state in effect again.
+        await initUsageTelemetry();
         if (!tele.status().enabled) {
-          keptOffByVariable = true;
-          output = onKeptOffByVariable(cliUi.runTelemetryCommand("status", telemetryInput));
+          keptOffBy = offVariables.length > 0 ? offVariables : ["OPENA2A_TELEMETRY"];
+          output = onKeptOffByVariable(
+            cliUi.runTelemetryCommand("status", telemetryInput),
+            keptOffBy,
+          );
         }
       }
       // An unrecognized action prints "Unknown action …" but must also exit
@@ -219,10 +236,12 @@ program.addHelpText("afterAll", ({ command }) => helpDocsLine(command));
         console.error(`Error: ${stripControlCharacters(error)}`);
       } else if (json && action !== "--help" && action !== "-h") {
         console.log(
-          JSON.stringify(telemetryJson(TELEMETRY_TOOL, tele.status(), keptOffByVariable), null, 2),
+          // One name: OPENA2A_TELEMETRY when it is set to off, as before, and
+          // DO_NOT_TRACK when it alone keeps usage telemetry off.
+          JSON.stringify(telemetryJson(TELEMETRY_TOOL, tele.status(), keptOffBy?.[0]), null, 2),
         );
       } else {
-        console.log(withEnableSteps(withSharedScope(output)));
+        console.log(withEnableSteps(withSharedScope(output), offVariables));
       }
       if (unknownAction !== undefined) {
         process.exitCode = 1;
