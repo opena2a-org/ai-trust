@@ -4,6 +4,7 @@
  */
 
 import type { Status } from "@opena2a/telemetry";
+import type { UsageOffVariable } from "../telemetry/usage-gate.js";
 
 export interface TelemetryJson {
   tool: string;
@@ -13,16 +14,17 @@ export interface TelemetryJson {
   configPath: string;
   policyUrl: string;
   /**
-   * Set when `telemetry on` saved the choice but the OPENA2A_TELEMETRY
-   * variable still keeps usage telemetry off.
+   * Set when `telemetry on` saved the choice but a variable still keeps usage
+   * telemetry off: OPENA2A_TELEMETRY when it is set to off, and DO_NOT_TRACK
+   * when it is the reason.
    */
-  keptOffBy?: "OPENA2A_TELEMETRY";
+  keptOffBy?: UsageOffVariable;
 }
 
 export function telemetryJson(
   tool: string,
   status: Status,
-  keptOffByVariable = false,
+  keptOffBy?: UsageOffVariable,
 ): TelemetryJson {
   return {
     tool,
@@ -30,7 +32,7 @@ export function telemetryJson(
     installId: status.installId,
     configPath: status.configPath,
     policyUrl: status.policyURL,
-    ...(keptOffByVariable ? { keptOffBy: "OPENA2A_TELEMETRY" as const } : {}),
+    ...(keptOffBy !== undefined ? { keptOffBy } : {}),
   };
 }
 
