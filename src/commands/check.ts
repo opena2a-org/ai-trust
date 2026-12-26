@@ -54,6 +54,7 @@ import { checkSkillOrMcp } from "../check/skill-mcp-check.js";
 import { classifyCheckTarget, targetArgument } from "../check/target.js";
 import type { InvalidTarget, PackageTarget, RichTarget } from "../check/target.js";
 import { checkCitation } from "../utils/cli-prefix.js";
+import { NO_REGISTRY_WINS_LINE, REGISTRY_NOT_ASKED_LINE } from "../utils/no-registry.js";
 import { packageTypeChoices, packageTypeProblem } from "../utils/package-type.js";
 import { shellArg } from "../utils/shell-arg.js";
 import { buildCheckJson } from "../output/check-json.js";
@@ -110,16 +111,24 @@ function absentFindingFiles(scanPath: string, findings: HmaFinding[]): Set<strin
  * name and the options that change what is scanned or where the result is
  * sent; `--json` is left out because the line is printed in text output only.
  */
-function rerunCommand(
+export function rerunCommand(
   rawName: string,
   opts: CheckOptions,
   registryUrlFromCli: string | undefined,
+  noRegistry: boolean,
 ): string {
   const parts = [checkCitation(), shellArg(rawName)];
   if (opts.scanPath) parts.push("--scan-path", shellArg(opts.scanPath));
   if (opts.type) parts.push("--type", shellArg(opts.type));
   if (opts.deep === false) parts.push("--no-deep");
   if (opts.analm) parts.push("--analm");
+  // A --no-registry run asks the registry nothing and sends it nothing, so
+  // its rerun keeps that flag and leaves out the ones that say what to send
+  // and where.
+  if (noRegistry) {
+    parts.push("--no-registry");
+    return parts.join(" ");
+  }
   if (opts.contribute === true) parts.push("--contribute");
   if (opts.contribute === false) parts.push("--no-contribute");
   if (registryUrlFromCli) {
@@ -170,13 +179,24 @@ export function registerCheckCommand(program: Command): void {
       const globalOpts = program.opts() as {
         registryUrl: string;
         json: boolean;
+        /** False with --no-registry. */
+        registry?: boolean;
       };
+      const noRegistry = globalOpts.registry === false;
 
       // A --type that is not one of the package types is a usage error,
       // before any lookup, download or scan.
       const typeProblem = packageTypeProblem(opts.type);
       if (typeProblem !== undefined) {
         usageError(typeProblem, globalOpts.json);
+        return;
+      }
+
+      // --no-scan only asks the registry, and --no-registry asks it nothing:
+      // together they leave nothing to do. With --scan-path, --no-scan is
+      // ignored and the directory is scanned, as without --no-registry.
+      if (noRegistry && opts.scan === false && !opts.scanPath) {
+        usageError(CHECK_NO_REGISTRY_NO_SCAN_PROBLEM, globalOpts.json);
         return;
       }
 
@@ -188,7 +208,10 @@ export function registerCheckCommand(program: Command): void {
           program.getOptionValueSource("registryUrl") === "cli"
             ? globalOpts.registryUrl
             : undefined,
+          noRegistry,
         ),
+        // The audit step of the output then carries --no-registry too.
+        ...(noRegistry ? { registryNotAsked: true } : {}),
       };
 
       // The deprecated flags are accepted and change nothing; each says so.
@@ -210,7 +233,10 @@ export function registerCheckCommand(program: Command): void {
             chalk.dim("  Note: --no-scan is ignored with --scan-path: the directory is scanned, and the registry is not asked."),
           );
         }
-        if (opts.contribute === true) {
+        if (noRegistry) {
+          // The line about --contribute names --no-registry, which wins.
+          noteRegistryNotAsked(opts.contribute === true);
+        } else if (opts.contribute === true) {
           console.error(
             chalk.dim("  Note: --contribute is ignored with --scan-path: a directory scan is not shared with the registry."),
           );
@@ -314,8 +340,12 @@ export function registerCheckCommand(program: Command): void {
       // src/check/ module for parity F12 / F13. When the registry
       // has a fresh narrative, render the rich block and exit.
       // Otherwise fall through to the existing classifier flow.
+      // With --no-registry the narrative is not read: the name after the
+      // prefix is checked as a package target.
       let pkg: PackageTarget | InvalidTarget;
-      if (target.kind === "skill" || target.kind === "mcp") {
+      if ((target.kind === "skill" || target.kind === "mcp") && noRegistry) {
+        pkg = target.fallback;
+      } else if (target.kind === "skill" || target.kind === "mcp") {
         const richClient = createRegistryClient({
           baseUrl: globalOpts.registryUrl,
           userAgent: `ai-trust/${AI_TRUST_VERSION}`,
@@ -368,6 +398,24 @@ export function registerCheckCommand(program: Command): void {
       // (`server-*` -> `@modelcontextprotocol/server-*`) is noted when expanded.
       if (pkg.kind === "npm" && pkg.shorthand) logResolved(pkg.shorthand, pkg.spec);
       const { spec: name, ecosystem } = pkg;
+
+      // --no-registry: no lookup and no registry client. The package is
+      // downloaded from its package index and scanned, the result carries no
+      // registry score, and sharing is decided as with --no-contribute:
+      // nothing is sent.
+      if (noRegistry) {
+        noteRegistryNotAsked(opts.contribute === true);
+        await handleScanFlow(
+          pkg,
+          undefined,
+          globalOpts,
+          { ...opts, contribute: false },
+          `Scanning ${name}...`,
+          textOpts,
+        );
+        return;
+      }
+
       // A pip: target's registry lookup, and the exit code it sets, are for
       // the PyPI package (#131). An npm target is looked up by name alone,
       // as `audit` sends the entries of a package.json.
@@ -667,11 +715,12 @@ function downloadMiss(
 
 async function handleScanFlow(
   target: PackageTarget,
-  client: RegistryClient,
+  // None with --no-registry.
+  client: RegistryClient | undefined,
   globalOpts: { registryUrl: string; json: boolean },
   opts: CheckOptions,
   statusMessage: string,
-  textOpts: Pick<FormatScanResultOptions, "all" | "rerunCommand"> = {},
+  textOpts: Pick<FormatScanResultOptions, "all" | "rerunCommand" | "registryNotAsked"> = {},
   registry: {
     /** The registry's answer, when it has the package. */
     answer?: TrustAnswer;
@@ -720,6 +769,7 @@ async function handleScanFlow(
             suggestions: translated.suggestions,
             // This scan could not download the package: no step runs it again.
             scanned: true,
+            registryNotAsked: textOpts.registryNotAsked,
           })
         );
       }
@@ -777,6 +827,19 @@ async function handleScanFlow(
     ecosystem,
     type: opts.type,
   });
+}
+
+/** The usage error for `check <name> --no-registry --no-scan`. */
+export const CHECK_NO_REGISTRY_NO_SCAN_PROBLEM =
+  "--no-registry and --no-scan together leave nothing to do: --no-scan only asks the registry, and --no-registry asks it nothing. Pass one of them.";
+
+/**
+ * The stderr line of a `check --no-registry` run, and, when --contribute was
+ * passed too, the line that says which of the two flags wins.
+ */
+function noteRegistryNotAsked(contributePassed: boolean): void {
+  console.error(chalk.dim(REGISTRY_NOT_ASKED_LINE));
+  if (contributePassed) console.error(chalk.dim(NO_REGISTRY_WINS_LINE));
 }
 
 /**

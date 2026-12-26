@@ -66,6 +66,10 @@ program
     "registry base URL",
     DEFAULT_REGISTRY_URL
   )
+  .option(
+    "--no-registry",
+    "ask the OpenA2A Registry nothing and share nothing with it on this run"
+  )
   .option("--json", "output raw JSON", false)
   .option("--no-color", "disable colored output");
 

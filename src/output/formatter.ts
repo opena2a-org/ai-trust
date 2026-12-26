@@ -40,6 +40,7 @@ import {
   type RegistrySecurityProfile,
 } from "./security-profile.js";
 import { capLength, sanitizeRegistryValue, stripControlCharacters } from "./sanitize.js";
+import { REGISTRY_NOT_ASKED } from "../utils/no-registry.js";
 import { trustGate, type TrustGate } from "./trust-gate.js";
 import { mapScanStatusForMeter } from "@opena2a/check-core";
 import { classify, tierLabel } from "@opena2a/ai-classifier";
@@ -194,20 +195,29 @@ function outOfScopeNamesLine(unrelated: TrustAnswer[]): string {
  * The out-of-scope libraries the registry does not have, every one by name:
  * audit exits 2 for each, and the preview above may not show it.
  */
-function notFoundLibrariesLines(unrelated: TrustAnswer[]): string[] {
+function notFoundLibrariesLines(unrelated: TrustAnswer[], registryNotAsked = false): string[] {
   const names = unrelated.filter((r) => !r.found).map((r) => r.name);
   if (names.length === 0) return [];
-  return [`  ${chalk.yellow("Not found in registry:")} ${names.join(", ")}`];
+  // With --no-registry the registry was not asked about them: they are the
+  // libraries this run could not scan.
+  const label = registryNotAsked
+    ? `Not scanned (${REGISTRY_NOT_ASKED}):`
+    : "Not found in registry:";
+  return [`  ${chalk.yellow(label)} ${names.join(", ")}`];
 }
 
 /**
  * The Unclassified section of a batch. Every name is listed: audit exits 2
  * for each one the registry does not have.
  */
-function unclassifiedSectionLines(unknown: TrustAnswer[]): string[] {
+function unclassifiedSectionLines(unknown: TrustAnswer[], registryNotAsked = false): string[] {
   return [
     divider("Unclassified"),
-    chalk.dim(`  Not in registry and not on the known-library list. Classify them:`),
+    chalk.dim(
+      registryNotAsked
+        ? `  ${REGISTRY_NOT_ASKED}, not scanned and not on the known-library list. Classify them:`
+        : `  Not in registry and not on the known-library list. Classify them:`
+    ),
     ...unknown.map((pkg) => `  ${chalk.yellow("│")} ${pkg.name}`),
   ];
 }
@@ -603,14 +613,19 @@ function hasNoAnalyzableSurfaces(result: ScanResult): boolean {
  * scanned, as the user gave it. Its file is then named by its path from the
  * current directory, as a Verify command names a finding's file. A directory
  * whose name holds a character the terminal would act on or hide gets no
- * step, as it gets no Verify command.
+ * step, as it gets no Verify command. After a `--no-registry` run the
+ * command carries `--no-registry`: without it, running the command would
+ * send the registry the names in the file.
  */
-function auditCta(scanPath?: string): NextStepsCta | null {
+function auditCta(scanPath?: string, registryNotAsked = false): NextStepsCta | null {
   if (scanPath !== undefined && hasDisplayHazard(scanPath)) return null;
   const file = findAuditFile(scanPath);
   if (!file) return null;
   const target = scanPath === undefined ? file : pathArg(join(scanPath, file));
-  return { label: "Full project audit", command: `ai-trust audit ${target}` };
+  return {
+    label: "Full project audit",
+    command: `ai-trust audit ${target}${registryNotAsked ? " --no-registry" : ""}`,
+  };
 }
 
 function renderNextStepsLines(ctas: NextStepsCta[]): string[] {
@@ -798,6 +813,8 @@ export interface NotFoundInput extends NotFoundBlockInput {
    * block then offers no scan of it, which would run the same command again.
    */
   scanned?: boolean;
+  /** `check --no-registry`: the audit step carries `--no-registry` too. */
+  registryNotAsked?: boolean;
 }
 
 /**
@@ -805,7 +822,7 @@ export interface NotFoundInput extends NotFoundBlockInput {
  * Closes F2 (divergent not-found shapes) and F3 (raw git exit codes).
  */
 export function formatNotFound(input: NotFoundInput): string {
-  const { type, scanned, ...block } = input;
+  const { type, scanned, registryNotAsked, ...block } = input;
   const qualifiers = [block.ecosystem, type ? `type ${type}` : undefined]
     .filter((part) => part !== undefined && part !== "")
     .join(", ");
@@ -844,7 +861,7 @@ export function formatNotFound(input: NotFoundInput): string {
  * `check --no-scan --json` gives their commands as its `nextSteps`.
  */
 export function notFoundNextSteps(
-  input: Pick<NotFoundInput, "pkg" | "ecosystem" | "scanned">,
+  input: Pick<NotFoundInput, "pkg" | "ecosystem" | "scanned" | "registryNotAsked">,
 ): NextStepsCta[] {
   // A PyPI miss keeps its pip: prefix, so the scan is of the same package and
   // not of the npm package of that name.
@@ -858,7 +875,7 @@ export function notFoundNextSteps(
       primary: true,
     });
   }
-  const audit = auditCta();
+  const audit = auditCta(undefined, input.registryNotAsked === true);
   if (audit) ctas.push(audit);
   return ctas;
 }
@@ -886,6 +903,15 @@ export interface BatchResultsOptions {
   /** The `batch --type` value, named where a package it excluded is listed. */
   type?: string;
   /**
+   * `audit --no-registry`: the registry was not asked about any dependency,
+   * and each answer is this run's own, a local scan or none. Every line that
+   * would say the registry does not have a dependency says "Registry not
+   * asked" instead, the header says it once, and each `ai-trust check`
+   * command the report prints carries `--no-registry`, so running it sends
+   * the registry no name either.
+   */
+  registryNotAsked?: boolean;
+  /**
    * The width of the terminal stdout writes to, or undefined when stdout is
    * not a terminal (a pipe or a file). On a terminal a name longer than the
    * PACKAGE column is cut; without one every name is printed whole.
@@ -911,9 +937,13 @@ function gateFailureLines(
   if (notFound.length > 0) {
     const one = notFound.length === 1;
     reasons.push(
-      `${notFound.length} ${one ? "dependency is" : "dependencies are"} not in the registry and ${
-        one ? "was" : "were"
-      } not scanned: ${notFound.join(", ")}`
+      opts.registryNotAsked
+        ? `${notFound.length} ${
+            one ? "dependency was" : "dependencies were"
+          } not scanned (${REGISTRY_NOT_ASKED}): ${notFound.join(", ")}`
+        : `${notFound.length} ${one ? "dependency is" : "dependencies are"} not in the registry and ${
+            one ? "was" : "were"
+          } not scanned: ${notFound.join(", ")}`
     );
   }
   if (below.length > 0) {
@@ -933,11 +963,16 @@ function gateFailureLines(
     );
   }
   let next: string;
-  if (notFound.length > 0 && opts.file !== undefined && opts.scannedMissing !== true) {
+  if (
+    notFound.length > 0 &&
+    opts.file !== undefined &&
+    opts.scannedMissing !== true &&
+    opts.registryNotAsked !== true
+  ) {
     next = `ai-trust audit ${shellArg(opts.file)} --scan-missing`;
   } else if (notFound.length > 0 || below.length > 0) {
     const name = notFound[0] ?? below[0];
-    next = `ai-trust check ${shellArg(opts.ecosystem === "pypi" ? `pip:${name}` : name)}`;
+    next = checkCommand(name, opts.ecosystem ?? "npm", opts.registryNotAsked === true);
   } else {
     // Only packages --type excluded fail: look them up as the type the
     // registry has them under.
@@ -957,20 +992,31 @@ const BATCH_STEP_LABEL_WIDTH = 19;
 const MAX_LISTED_CHECK_COMMANDS = 3;
 
 /**
+ * The `ai-trust check` command for one name of a batch. The name comes from
+ * the registry or a dependency file, so it is quoted for the shell. In the
+ * report of `audit --no-registry` the command carries `--no-registry`:
+ * without it, running the command would send the registry the name.
+ */
+function checkCommand(name: string, ecosystem: "npm" | "pypi", registryNotAsked: boolean): string {
+  const target = shellArg(ecosystem === "pypi" ? `pip:${name}` : name);
+  return `ai-trust check ${target}${registryNotAsked ? " --no-registry" : ""}`;
+}
+
+/**
  * A Next Steps step with one `ai-trust check` command for each name, aligned
  * under the first, the first MAX_LISTED_CHECK_COMMANDS of them followed by a
- * count of the rest, which the sections above list. Names come from the
- * registry or a dependency file, so each is quoted for the shell.
+ * count of the rest, which the sections above list.
  */
 function checkCommandSteps(
   label: string,
   names: string[],
   ecosystem: "npm" | "pypi",
   labelWidth = BATCH_STEP_LABEL_WIDTH,
+  registryNotAsked = false,
 ): string[] {
   const commands = names
     .slice(0, MAX_LISTED_CHECK_COMMANDS)
-    .map((n) => `ai-trust check ${shellArg(ecosystem === "pypi" ? `pip:${n}` : n)}`);
+    .map((n) => checkCommand(n, ecosystem, registryNotAsked));
   const rest = names.length - MAX_LISTED_CHECK_COMMANDS;
   if (rest > 0) commands.push(chalk.dim(`+ ${rest} more, listed above`));
   return commands.map((command, i) =>
@@ -1020,6 +1066,7 @@ export function formatBatchResults(
   opts: BatchResultsOptions = {},
 ): string {
   const ecosystem = opts.ecosystem ?? "npm";
+  const notAsked = opts.registryNotAsked === true;
   const lines: string[] = [];
   // Registry strings are remote data: control characters are removed first,
   // and a scan status that is not a string is read as none.
@@ -1043,15 +1090,18 @@ export function formatBatchResults(
     // Edge case: nothing here is an AI package. Show a focused message and
     // route the user to HMA for general security scanning.
     const searched = response.meta.total - excluded.length;
+    // With --no-registry none of the dependencies was scanned here, and the
+    // names alone say which are libraries.
     lines.push(
       chalk.bold(
-        `  No AI packages found in ${searched} ${
+        `  No AI packages found${notAsked ? " by name" : ""} in ${searched} ${
           searched === 1 ? "dependency" : "dependencies"
         }`
       ) +
         (excluded.length > 0
           ? chalk.dim(` · ${excludedByTypeText(excluded.length, opts.type)}`)
-          : "")
+          : "") +
+        (notAsked ? chalk.dim(` · ${REGISTRY_NOT_ASKED}`) : "")
     );
     lines.push(
       chalk.dim(
@@ -1066,15 +1116,17 @@ export function formatBatchResults(
     lines.push(...gateFailure);
     lines.push(divider("Out of scope (libraries)"));
     lines.push(outOfScopeNamesLine(unrelated));
-    lines.push(...notFoundLibrariesLines(unrelated));
+    lines.push(...notFoundLibrariesLines(unrelated, notAsked));
     if (unknown.length > 0) {
-      lines.push(...unclassifiedSectionLines(unknown));
+      lines.push(...unclassifiedSectionLines(unknown, notAsked));
     }
     lines.push(...typeMismatchSectionLines(excluded, opts.type));
     lines.push(divider("Next Steps"));
     lines.push(commandStep("General security scan:", "npx hackmyagent secure .", 24));
     if (unknown.length > 0) {
-      lines.push(...checkCommandSteps("Check an AI package:", unknown.map((r) => r.name), ecosystem, 24));
+      lines.push(
+        ...checkCommandSteps("Check an AI package:", unknown.map((r) => r.name), ecosystem, 24, notAsked),
+      );
     }
     for (const command of mismatchCommands) {
       lines.push(`  ${chalk.cyan("Look up by type:")}         ${command}`);
@@ -1101,6 +1153,7 @@ export function formatBatchResults(
   if (excluded.length > 0) {
     headerParts.push(chalk.dim(excludedByTypeText(excluded.length, opts.type)));
   }
+  if (notAsked) headerParts.push(chalk.dim(REGISTRY_NOT_ASKED));
   lines.push(chalk.bold("  " + headerParts.join(chalk.dim(" · "))));
 
   // If we have no AI packages to show but some unknown or excluded ones,
@@ -1110,9 +1163,13 @@ export function formatBatchResults(
       lines.push(...gateFailure);
       if (unknown.length > 0) {
         lines.push(divider("Unclassified packages"));
+        // With --no-registry nothing is known of how they are registered:
+        // they are the dependencies this run could not scan.
         lines.push(
           chalk.dim(
-            "  These packages aren't registered as AI and aren't on the known-library allowlist."
+            notAsked
+              ? `  ${REGISTRY_NOT_ASKED}. These packages were not scanned and aren't on the known-library allowlist.`
+              : "  These packages aren't registered as AI and aren't on the known-library allowlist."
           )
         );
         for (const pkg of unknown) {
@@ -1121,7 +1178,9 @@ export function formatBatchResults(
       }
       lines.push(...typeMismatchSectionLines(excluded, opts.type));
       lines.push(divider("Next Steps"));
-      lines.push(...checkCommandSteps("Classify individually:", unknown.map((r) => r.name), ecosystem, 23));
+      lines.push(
+        ...checkCommandSteps("Classify individually:", unknown.map((r) => r.name), ecosystem, 23, notAsked),
+      );
       for (const command of mismatchCommands) {
         lines.push(`  ${chalk.cyan("Look up by type:")} ${command}`);
       }
@@ -1189,12 +1248,16 @@ export function formatBatchResults(
     const name = onTerminal ? capLength(result.name, nameWidth - 2) : result.name;
 
     if (!result.found) {
+      // With --no-registry the row is a dependency this run could not scan:
+      // "Registry not asked" takes the VERDICT and TRUST columns, where a row
+      // the registry has nothing for prints NO DATA and "-".
       lines.push(
         "  " +
           name.padEnd(nameWidth) +
           chalk.dim("-".padEnd(typeWidth)) +
-          chalk.gray("NO DATA".padEnd(verdictWidth)) +
-          chalk.dim("-".padEnd(levelWidth)) +
+          (notAsked
+            ? chalk.gray(REGISTRY_NOT_ASKED.padEnd(verdictWidth + levelWidth))
+            : chalk.gray("NO DATA".padEnd(verdictWidth)) + chalk.dim("-".padEnd(levelWidth))) +
           chalk.dim("-".padEnd(scoreWidth)) +
           chalk.dim("-".padEnd(scanWidth)) +
           chalk.dim("-".padEnd(lastScanWidth))
@@ -1326,7 +1389,9 @@ export function formatBatchResults(
   if (notFound.length > 0) {
     lines.push(
       chalk.yellow.bold(
-        `  ${notFound.length} package(s) not found in registry:`
+        notAsked
+          ? `  ${notFound.length} package(s) not scanned (${REGISTRY_NOT_ASKED}):`
+          : `  ${notFound.length} package(s) not found in registry:`
       )
     );
     for (const pkg of notFound) {
@@ -1355,12 +1420,12 @@ export function formatBatchResults(
       )
     );
     lines.push(outOfScopeNamesLine(unrelated));
-    lines.push(...notFoundLibrariesLines(unrelated));
+    lines.push(...notFoundLibrariesLines(unrelated, notAsked));
   }
 
   // Unknown: packages we couldn't classify. Surface clearly.
   if (unknown.length > 0) {
-    lines.push(...unclassifiedSectionLines(unknown));
+    lines.push(...unclassifiedSectionLines(unknown, notAsked));
   }
 
   lines.push(...typeMismatchSectionLines(excluded, opts.type));
@@ -1379,21 +1444,25 @@ export function formatBatchResults(
   // `audit` scanned the missing packages, it does not offer that scan again.
   const names = (rs: TrustAnswer[]): string[] => rs.map((r) => r.name);
   const steps: string[] = [];
+  const checkSteps = (label: string, rs: TrustAnswer[]): string[] =>
+    checkCommandSteps(label, names(rs), ecosystem, BATCH_STEP_LABEL_WIDTH, notAsked);
   if (errorScans.length > 0) {
-    steps.push(...checkCommandSteps("Rescan errors:", names(errorScans), ecosystem));
+    steps.push(...checkSteps("Rescan errors:", errorScans));
   }
   if (notFound.length > 0) {
-    if (opts.scannedMissing !== true) {
+    // --scan-missing scans the dependencies the registry does not have; with
+    // --no-registry every dependency was already given to the scanner.
+    if (opts.scannedMissing !== true && !notAsked) {
       const file = opts.file !== undefined ? shellArg(stripControlCharacters(opts.file)) : "<file>";
       steps.push(commandStep("Scan missing:", `ai-trust audit ${file} --scan-missing`));
     }
-    steps.push(...checkCommandSteps("Check individual:", names(notFound), ecosystem));
+    steps.push(...checkSteps("Check individual:", notFound));
   }
   if (belowThreshold.length > 0) {
-    steps.push(...checkCommandSteps("Inspect flagged:", names(belowThreshold), ecosystem));
+    steps.push(...checkSteps("Inspect flagged:", belowThreshold));
   }
   if (unknown.length > 0) {
-    steps.push(...checkCommandSteps("Classify unknown:", names(unknown), ecosystem));
+    steps.push(...checkSteps("Classify unknown:", unknown));
   }
   for (const command of mismatchCommands) {
     steps.push(`  ${chalk.cyan("Look up by type:")}   ${command}`);
@@ -1445,6 +1514,11 @@ export interface FormatScanResultOptions {
    * its location is marked "(not present)" and it gets no Verify command.
    */
   absentFiles?: ReadonlySet<string>;
+  /**
+   * `check --no-registry`: the "Full project audit" step carries
+   * `--no-registry` too, so running it sends the registry no name either.
+   */
+  registryNotAsked?: boolean;
   /**
    * Print every failed finding (`check --all`). Without it the first ten are
    * printed, by severity, and a line counts the rest.
@@ -1906,7 +1980,7 @@ export function formatScanResult(result: ScanResult, opts: FormatScanResultOptio
     }
   }
   // After --scan-path the step audits the scanned directory, not the current one.
-  const audit = auditCta(opts.scanPath);
+  const audit = auditCta(opts.scanPath, opts.registryNotAsked === true);
   if (audit) {
     nextSteps.push(`  ${chalk.cyan(`${audit.label}:`)} ${audit.command}`);
   }
