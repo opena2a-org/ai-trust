@@ -57,10 +57,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { availableParallelism, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { cellsAtOnce } from "./cells-at-once.mjs";
 
 const execFileAsync = promisify(execFile);
 
@@ -613,25 +614,35 @@ afterAll(async () => {
   if (scratch) rmSync(scratch, { recursive: true, force: true });
 });
 
+/**
+ * Runs the jobs, as many at a time as the run was told (cellsAtOnce): each
+ * starts a tree of processes, so the count at once is the load of this file.
+ */
+async function runAtOnce(jobs: (() => Promise<void>)[]): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < jobs.length) await jobs[next++]();
+  };
+  await Promise.all(Array.from({ length: Math.min(cellsAtOnce(), jobs.length) }, worker));
+}
+
 describe("the bundled scanner during an ai-trust run", () => {
-  // The cells run before the tests, as many at a time as the machine has
-  // cores, and each test checks one cell's outcome.
+  // The cells run before the tests, as many at a time as the run was told
+  // (VITEST_MAX_WORKERS, then LICATION_RUN_CORES, else the machine's cores or
+  // 8), and each test checks one cell's outcome.
   const results = new Map<number, { outcome?: Outcome; stderr: string }>();
 
   beforeAll(async () => {
     if (!existsSync(CLI_PATH)) return;
-    let next = 0;
-    const worker = async () => {
-      while (next < CELLS.length) {
-        const index = next++;
+    await runAtOnce(
+      CELLS.map((cell, index) => async () => {
         try {
-          results.set(index, await runCell(CELLS[index], `cell-${index}`));
+          results.set(index, await runCell(cell, `cell-${index}`));
         } catch (err) {
           results.set(index, { stderr: String(err) });
         }
-      }
-    };
-    await Promise.all(Array.from({ length: Math.max(2, availableParallelism()) }, worker));
+      }),
+    );
   }, 1_800_000);
 
   CELLS.forEach((cell, index) => {
@@ -650,18 +661,22 @@ describe("the bundled scanner with ANTHROPIC_API_KEY set", () => {
 
   beforeAll(async () => {
     if (!existsSync(CLI_PATH)) return;
-    await Promise.all([
-      ...KEY_CELLS.map(async (cell, index) => {
+    // The cells and the control go through the same bounded loop as above.
+    await runAtOnce([
+      ...KEY_CELLS.map((cell, index) => async () => {
         try {
           results.set(index, await runCell(cell, `key-cell-${index}`));
         } catch (err) {
           results.set(index, { stderr: String(err) });
         }
       }),
-      runScannerWithKey("key-control").then(
-        (r) => (control = r),
-        (err) => (controlError = String(err)),
-      ),
+      async () => {
+        try {
+          control = await runScannerWithKey("key-control");
+        } catch (err) {
+          controlError = String(err);
+        }
+      },
     ]);
   }, 600_000);
 
