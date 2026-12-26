@@ -53,6 +53,8 @@
     "ai-trust check some-package --contribute": "some-package is a placeholder for the reader's own package name.",
     "ai-trust check some-package": "some-package is a placeholder for the reader's own package name.",
     "ai-trust check /path/to/local --scan-path /path/to/local": "/path/to/local is a placeholder for the reader's own directory.",
+    "ai-trust check mcp-server-xyz --no-registry": "mcp-server-xyz is a placeholder for the reader's own package name.",
+    "ai-trust audit package.json --no-registry": "Downloads every dependency of the file from npm and scans it.",
     "ai-trust audit requirements.txt": "docs/demo, the sample project, has a package.json and no requirements.txt.",
     "TRUST=$(npx ai-trust check server-filesystem --no-scan --json | jq '.trustLevel')": "A line of a shell script that also needs jq. The ai-trust command in it, \"npx ai-trust check server-filesystem --no-scan --json\", is in \"run\"."
   }

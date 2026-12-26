@@ -88,6 +88,10 @@ function jsonBatch(response: BatchResponse): {
   };
 }
 
+/** The usage error for `batch --no-registry`. */
+export const BATCH_NO_REGISTRY_PROBLEM =
+  "batch only asks the registry, so with --no-registry it has nothing to do. To scan a package without asking the registry: ai-trust check <package> --no-registry";
+
 export function registerBatchCommand(program: Command): void {
   program
     .command("batch <names...>")
@@ -105,6 +109,8 @@ export function registerBatchCommand(program: Command): void {
         const globalOpts = program.opts() as {
           registryUrl: string;
           json: boolean;
+          /** False with --no-registry. */
+          registry?: boolean;
         };
 
         // With --json a usage error is the `error` of one object on stdout,
@@ -117,6 +123,13 @@ export function registerBatchCommand(program: Command): void {
           }
           process.exitCode = 1;
         };
+
+        // batch only asks the registry: with --no-registry it has nothing
+        // to do. Refused before a name is read or a request is made.
+        if (globalOpts.registry === false) {
+          usageError(BATCH_NO_REGISTRY_PROBLEM);
+          return;
+        }
 
         const parsedMinTrust = parseMinTrust(opts.minTrust);
         if ("problem" in parsedMinTrust) {

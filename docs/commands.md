@@ -31,7 +31,7 @@ ai-trust check server-filesystem --no-scan                    # registry lookup 
 ai-trust check /path/to/local --scan-path /path/to/local      # scan a local directory
 ```
 
-Flags: `--type` (one of `mcp_server`, `a2a_agent`, `skill`, `ai_tool`, `llm`, `library`), `--contribute`, `--no-scan`, `--no-deep`, `--scan-path`, `--all`, `--json`.
+Flags: `--type` (one of `mcp_server`, `a2a_agent`, `skill`, `ai_tool`, `llm`, `library`), `--contribute`, `--no-scan`, `--no-deep`, `--scan-path`, `--all`, `--json`, `--no-registry` (see [Running without the registry](#running-without-the-registry)).
 
 Any other `--type` value stops `check` before any lookup, download or scan, with exit code 1 and one line on stderr, `Error: --type must be one of mcp_server, a2a_agent, skill, ai_tool, llm, library; got "<value>"`. With `--json`, the same text is printed on stdout as `{"error": "..."}`. The registry looks a package up by name and type when `--type` is given, so with `--no-scan` a package it has under another type is not found, and the not-found block names the type it was asked for: `Package not found: <name> (npm, type a2a_agent)`.
 
@@ -129,6 +129,8 @@ Any other `--type` value stops `batch` before it looks anything up, with exit co
 
 In `--json`, a name the registry does not have is given as its `name` and `"found": false`, with no package id, trust level, score or verdict.
 
+`batch` only asks the registry: `batch <names...> --no-registry` is a usage error, exit 1.
+
 ## Output options
 
 ```bash
@@ -139,6 +141,29 @@ ai-trust check server-filesystem --registry-url http://localhost:8080  # custom 
 ```
 
 `--registry-url` takes an http or https URL. Any other value stops the command before it runs, with exit code 1 and one line on stderr, `Error: --registry-url must be an http(s) URL, got "<value>". Example: --registry-url https://api.oa2a.org`. With `--json`, the same text is printed on stdout as `{"error": "..."}`. A URL with a user name or password in it (`user:password@` after its `//`) stops the command the same way, without printing the value: `Error: --registry-url must not include credentials (user:password@). ai-trust sends no credentials to the registry; pass the URL without them. Example: --registry-url https://api.oa2a.org`.
+
+## Running without the registry
+
+`--no-registry` is a global option: ask the OpenA2A Registry nothing and share nothing with it on this run.
+
+```bash
+ai-trust check mcp-server-xyz --no-registry                    # download + scan, no lookup
+ai-trust audit package.json --no-registry                      # download + scan every dependency, no batch
+```
+
+With it, `check` and `audit` send the registry no request:
+
+- no lookup of the package name (`check`), and no narrative read for a `skill:` or `mcp:` target;
+- no batch of the names in the dependency file (`audit`);
+- no scan ping, no scan summary and no published scan, whatever the saved contribution choice is. The run is handled as one with `--no-contribute`. `--contribute` passed with it is ignored, and one line on stderr says that `--no-registry` wins.
+
+What is still sent: each package is downloaded from its package index, npm or PyPI, which receives the package name and the version asked for, since the scan needs the files. Usage telemetry is a separate switch that `--no-registry` does not change. Unless it is off (`ai-trust telemetry off`, or `OPENA2A_TELEMETRY=off` for one run), one usage event still goes to `api.oa2a.org` after the command: the tool name and version, the command name, success, duration, platform, Node.js major version and install ID, and no package name, argument or file path.
+
+`check <name> --no-registry` prints `Registry not asked (--no-registry).` on stderr, then downloads and scans the package. The result carries no registry score: the text output has no line that compares the registry's score with the scan's, and `--json` has no `registry` and no `registryError`. A package the registry classifies as a general-purpose library is scanned as well, since the registry is not asked what it is. The exit code is the scan's.
+
+`audit <file> --no-registry` treats every dependency as one the registry has no data for and scans it, as `--scan-missing` scans those, without the question `audit` asks on a terminal and without the limit of 100 dependencies, which is the batch API's. Where the report would say the registry has no data, it says `Registry not asked`: the header ends with it, the Summary reads `Audit failed: 1 dependency was not scanned (Registry not asked): <name>`, a library that could not be scanned is listed after `Not scanned (Registry not asked):`, and each `ai-trust check` command the report prints carries `--no-registry`. With `--json` the object carries `"registryAsked": false`, `meta.found` counts the dependencies scanned and `meta.notFound` the ones that could not be, and a dependency that was not scanned is its `name`, `"found": false` and `ecosystem` alone.
+
+Two commands only ask the registry, so with `--no-registry` each is a usage error, exit 1, before any request: `check <name> --no-scan --no-registry` and `batch <names...> --no-registry`. `check --scan-path` asks the registry nothing with or without the flag.
 
 ## Trust levels
 
