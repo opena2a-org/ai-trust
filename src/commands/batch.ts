@@ -105,6 +105,7 @@ export function registerBatchCommand(program: Command): void {
         const globalOpts = program.opts() as {
           registryUrl: string;
           json: boolean;
+          registry?: boolean; // --no-registry sets this to false
         };
 
         // With --json a usage error is the `error` of one object on stdout,
@@ -117,6 +118,15 @@ export function registerBatchCommand(program: Command): void {
           }
           process.exitCode = 1;
         };
+
+        // batch only asks the registry, so with --no-registry nothing is
+        // left to do.
+        if (globalOpts.registry === false) {
+          usageError(
+            "batch only asks the registry, and --no-registry asks it nothing. To scan a package on this machine: ai-trust check <package> --no-registry"
+          );
+          return;
+        }
 
         const parsedMinTrust = parseMinTrust(opts.minTrust);
         if ("problem" in parsedMinTrust) {

@@ -115,14 +115,18 @@ function rerunCommand(
   rawName: string,
   opts: CheckOptions,
   registryUrlFromCli: string | undefined,
+  noRegistry = false,
 ): string {
   const parts = [checkCitation(), shellArg(rawName)];
   if (opts.scanPath) parts.push("--scan-path", shellArg(opts.scanPath));
   if (opts.type) parts.push("--type", shellArg(opts.type));
   if (opts.deep === false) parts.push("--no-deep");
   if (opts.analm) parts.push("--analm");
-  if (opts.contribute === true) parts.push("--contribute");
-  if (opts.contribute === false) parts.push("--no-contribute");
+  // With --no-registry nothing is shared, so neither contribution flag
+  // changes the run it would repeat.
+  if (noRegistry) parts.push("--no-registry");
+  if (!noRegistry && opts.contribute === true) parts.push("--contribute");
+  if (!noRegistry && opts.contribute === false) parts.push("--no-contribute");
   if (registryUrlFromCli) {
     parts.push("--registry-url", shellArg(urlWithoutUserinfo(registryUrlFromCli)));
   }
@@ -171,13 +175,23 @@ export function registerCheckCommand(program: Command): void {
       const globalOpts = program.opts() as {
         registryUrl: string;
         json: boolean;
+        registry?: boolean; // --no-registry sets this to false
       };
+      const noRegistry = globalOpts.registry === false;
 
       // A --type that is not one of the package types is a usage error,
       // before any lookup, download or scan.
       const typeProblem = packageTypeProblem(opts.type);
       if (typeProblem !== undefined) {
         usageError(typeProblem, globalOpts.json);
+        return;
+      }
+
+      // --no-scan only asks the registry and --no-registry asks it nothing:
+      // together they leave nothing to do. --scan-path ignores --no-scan and
+      // scans the directory, so it is not refused here.
+      if (noRegistry && opts.scan === false && !opts.scanPath) {
+        usageError(noRegistryNoScanProblem(), globalOpts.json);
         return;
       }
 
@@ -189,6 +203,7 @@ export function registerCheckCommand(program: Command): void {
           program.getOptionValueSource("registryUrl") === "cli"
             ? globalOpts.registryUrl
             : undefined,
+          noRegistry,
         ),
       };
 
@@ -316,7 +331,11 @@ export function registerCheckCommand(program: Command): void {
       // has a fresh narrative, render the rich block and exit.
       // Otherwise fall through to the existing classifier flow.
       let pkg: PackageTarget | InvalidTarget;
-      if (target.kind === "skill" || target.kind === "mcp") {
+      if ((target.kind === "skill" || target.kind === "mcp") && noRegistry) {
+        // --no-registry: the narrative is not read. The name after the
+        // prefix is downloaded and scanned as a package target.
+        pkg = target.fallback;
+      } else if (target.kind === "skill" || target.kind === "mcp") {
         const richClient = createRegistryClient({
           baseUrl: globalOpts.registryUrl,
           userAgent: `ai-trust/${AI_TRUST_VERSION}`,
@@ -468,6 +487,23 @@ export function registerCheckCommand(program: Command): void {
             finish("error");
           }
         }
+        return;
+      }
+
+      // --no-registry: no lookup. The package is downloaded from its package
+      // index and scanned on this machine, the result carries no registry
+      // score, and the scan is not shared, as with --no-contribute.
+      if (noRegistry) {
+        console.error(chalk.dim(REGISTRY_NOT_ASKED_LINE));
+        if (opts.contribute === true) console.error(chalk.dim(NO_REGISTRY_WINS_LINE));
+        await handleScanFlow(
+          pkg,
+          client,
+          globalOpts,
+          { ...opts, contribute: false },
+          `Scanning ${name}...`,
+          textOpts,
+        );
         return;
       }
 
@@ -623,6 +659,17 @@ async function handleNotFound(
 
   await handleScanFlow(target, client, globalOpts, opts, "Scanning...");
 }
+
+/** The stderr line of a `check` or `audit` run with --no-registry. */
+export const REGISTRY_NOT_ASKED_LINE = "Registry not asked (--no-registry).";
+
+/** The stderr line of a run given both --no-registry and --contribute. */
+export const NO_REGISTRY_WINS_LINE =
+  "--contribute is ignored: --no-registry wins, and nothing is shared with the registry on this run.";
+
+/** The usage error of `check --no-registry --no-scan`. */
+const noRegistryNoScanProblem = (): string =>
+  `--no-registry with --no-scan leaves nothing to do: --no-scan only asks the registry, and --no-registry asks it nothing. Usage: ${checkCitation()} <package> --no-registry`;
 
 /** The usage error for a target that names no package. */
 function invalidTargetProblem(target: InvalidTarget): string {

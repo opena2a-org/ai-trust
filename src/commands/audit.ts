@@ -36,6 +36,7 @@ import type { ScanResult } from "../scanner/index.js";
 import { auditFileRefusal } from "../utils/audit-file.js";
 import { confirm } from "../utils/prompt.js";
 import { shareScans } from "../telemetry/index.js";
+import { NO_REGISTRY_WINS_LINE, REGISTRY_NOT_ASKED_LINE } from "./check.js";
 import { createRequire } from "node:module";
 import { basename, join } from "node:path";
 
@@ -78,7 +79,9 @@ export function registerAuditCommand(program: Command): void {
       const globalOpts = program.opts() as {
         registryUrl: string;
         json: boolean;
+        registry?: boolean; // --no-registry sets this to false
       };
+      const noRegistry = globalOpts.registry === false;
 
       // With --json a usage error is the `error` of one object on stdout, as
       // for a --registry-url usage error.
@@ -125,6 +128,59 @@ export function registerAuditCommand(program: Command): void {
             console.log(formatJson(noPackages));
           } else {
             console.log("No dependencies found in the specified file.");
+          }
+          return;
+        }
+
+        // --no-registry: no batch is sent. Every dependency is treated as
+        // one the registry has no data for and is scanned on this machine,
+        // as --scan-missing scans, without the question a terminal is asked,
+        // and no scan is shared, as with --no-contribute.
+        if (noRegistry) {
+          console.error(chalk.dim(REGISTRY_NOT_ASKED_LINE));
+          if (opts.contribute === true) console.error(chalk.dim(NO_REGISTRY_WINS_LINE));
+          const response: BatchResponse = {
+            results: packages.map((p) => notAsked(p.name)),
+            meta: { total: packages.length, found: 0, notFound: packages.length },
+          };
+          await scanMissingPackages(
+            response.results,
+            response.results,
+            { ...opts, contribute: false },
+            globalOpts.registryUrl,
+            {
+              deep: opts.deep ?? true,
+              ecosystem,
+              manifestNames: packages.map((p) => p.name),
+              file,
+              registryAsked: false,
+            }
+          );
+          const scanned = response.results.filter((r) => r.found).length;
+          response.meta = { total: packages.length, found: scanned, notFound: packages.length - scanned };
+          if (globalOpts.json) {
+            // `registryAsked: false` says that `found: false` is a dependency
+            // this run did not scan, not one the registry does not have.
+            console.log(
+              formatJson({
+                registryAsked: false,
+                ...response,
+                results: response.results.map((r) => ({ ...r, ecosystem })),
+              })
+            );
+          } else {
+            console.log(
+              formatBatchResults(response, minTrust, {
+                file,
+                scannedMissing: true,
+                ecosystem,
+                terminalWidth: process.stdout.columns,
+                registryAsked: false,
+              }),
+            );
+          }
+          if (!trustGate(response.results, minTrust).passed) {
+            process.exitCode = 2;
           }
           return;
         }
@@ -282,6 +338,14 @@ export function registerAuditCommand(program: Command): void {
     });
 }
 
+/**
+ * The result of a dependency the registry was not asked about: the fields of
+ * a dependency it has no data for, which a local scan then fills in.
+ */
+function notAsked(name: string): TrustAnswer {
+  return { name, found: false, trustLevel: 0, trustScore: 0, verdict: "unknown" };
+}
+
 /** The longest a file name is shown in an error message, "..." included. */
 const MAX_SHOWN_NAME = 60;
 
@@ -362,6 +426,8 @@ async function scanMissingPackages(
     manifestNames: readonly string[];
     /** The dependency file, as the user gave it. */
     file: string;
+    /** False with --no-registry: the packages are not ones the registry missed. */
+    registryAsked?: boolean;
   }
 ): Promise<void> {
   const available = await isHmaAvailable();
@@ -371,7 +437,11 @@ async function scanMissingPackages(
   }
 
   console.error(
-    chalk.gray(`Scanning ${notFound.length} missing package(s)...`)
+    chalk.gray(
+      scanOpts.registryAsked === false
+        ? `Scanning ${notFound.length} package(s)...`
+        : `Scanning ${notFound.length} missing package(s)...`
+    )
   );
 
   const scannedResults: { name: string; scanResult: ScanResult }[] = [];
