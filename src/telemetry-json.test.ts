@@ -14,6 +14,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { tmpdir } from "node:os";
+import { runCliInProcess } from "../test-support/cli-in-process";
 
 const CLI_PATH = resolve(__dirname, "../dist/index.js");
 const STRIP_ANSI = /\x1b\[[0-9;]*m/g;
@@ -30,10 +31,7 @@ afterEach(() => {
   rmSync(configHome, { recursive: true, force: true });
 });
 
-function run(
-  args: string[],
-  telemetryVariable?: string,
-): { stdout: string; stderr: string; status: number } {
+function runEnv(telemetryVariable?: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     NODE_OPTIONS: "",
@@ -44,15 +42,41 @@ function run(
   };
   delete env.OPENA2A_TELEMETRY;
   if (telemetryVariable !== undefined) env.OPENA2A_TELEMETRY = telemetryVariable;
+  return env;
+}
+
+/** The CLI as a child process. */
+function run(
+  args: string[],
+  telemetryVariable?: string,
+): { stdout: string; stderr: string; status: number } {
   const res = spawnSync(process.execPath, [CLI_PATH, ...args], {
     encoding: "utf8",
     timeout: 20000,
-    env,
+    env: runEnv(telemetryVariable),
   });
   return {
     stdout: (res.stdout ?? "").replace(STRIP_ANSI, ""),
     stderr: (res.stderr ?? "").replace(STRIP_ANSI, ""),
     status: res.status ?? 1,
+  };
+}
+
+/**
+ * The same built CLI, arguments and environment, loaded inside this worker
+ * (test-support/cli-in-process.ts). `telemetry status`, `off` and an unknown
+ * action with --json each run as a child process in the cases above that
+ * call run(); the cases that call this one read output only.
+ */
+async function inProcess(
+  args: string[],
+  telemetryVariable?: string,
+): Promise<{ stdout: string; stderr: string; status: number }> {
+  const res = await runCliInProcess(args, { env: runEnv(telemetryVariable) });
+  return {
+    stdout: res.stdout.replace(STRIP_ANSI, ""),
+    stderr: res.stderr.replace(STRIP_ANSI, ""),
+    status: res.status,
   };
 }
 
@@ -78,9 +102,9 @@ describe("ai-trust --json telemetry", () => {
     });
   });
 
-  it("reports the install ID and config file the text status names", () => {
-    const json = JSON.parse(run(["--json", "telemetry", "status"]).stdout);
-    const text = run(["telemetry", "status"]).stdout;
+  it("reports the install ID and config file the text status names", async () => {
+    const json = JSON.parse((await inProcess(["--json", "telemetry", "status"])).stdout);
+    const text = (await inProcess(["telemetry", "status"])).stdout;
     expect(text).toContain(`install_id:  ${json.installId}`);
     expect(text).toContain(`config:      ${json.configPath}`);
   });
@@ -94,9 +118,9 @@ describe("ai-trust --json telemetry", () => {
     expect(JSON.parse(status.stdout)).toMatchObject({ enabled: false });
   });
 
-  it("`on` with OPENA2A_TELEMETRY=off reports it still off and names the variable", () => {
-    run(["telemetry", "off"]);
-    const on = run(["--json", "telemetry", "on"], "off");
+  it("`on` with OPENA2A_TELEMETRY=off reports it still off and names the variable", async () => {
+    await inProcess(["telemetry", "off"]);
+    const on = await inProcess(["--json", "telemetry", "on"], "off");
     expect(on.status).toBe(0);
     expect(JSON.parse(on.stdout)).toMatchObject({
       enabled: false,
@@ -104,9 +128,9 @@ describe("ai-trust --json telemetry", () => {
     });
   });
 
-  it("`on` without the variable reports it on, with no keptOffBy", () => {
-    run(["telemetry", "off"]);
-    const json = JSON.parse(run(["--json", "telemetry", "on"]).stdout);
+  it("`on` without the variable reports it on, with no keptOffBy", async () => {
+    await inProcess(["telemetry", "off"]);
+    const json = JSON.parse((await inProcess(["--json", "telemetry", "on"])).stdout);
     expect(json.enabled).toBe(true);
     expect(json).not.toHaveProperty("keptOffBy");
   });
@@ -119,8 +143,8 @@ describe("ai-trust --json telemetry", () => {
     });
   });
 
-  it("without --json the status stays text", () => {
-    const res = run(["telemetry", "status"]);
+  it("without --json the status stays text", async () => {
+    const res = await inProcess(["telemetry", "status"]);
     expect(res.status).toBe(0);
     expect(res.stdout.startsWith("ai-trust telemetry\n  state:       on")).toBe(true);
   });

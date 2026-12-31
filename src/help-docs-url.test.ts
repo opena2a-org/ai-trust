@@ -14,6 +14,7 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { Command } from "commander";
 import { DOCS_URL, helpDocsLine } from "./utils/help-docs.js";
+import { runCliInProcess } from "../test-support/cli-in-process";
 
 const CLI_PATH = resolve(__dirname, "../dist/index.js");
 const STRIP_ANSI = /\x1b\[[0-9;]*m/g;
@@ -30,23 +31,67 @@ afterAll(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
+// The help of one command line does not change during the run, and the tests
+// below ask for the same ones several times over (each walk of the command
+// tree asks for every command's): each is printed once and read from here
+// afterwards. The root `--help` is printed by a child process, which is the
+// end-to-end run of this file. Every other help is read for its text alone,
+// so the same `dist/index.js` prints it inside this worker
+// (test-support/cli-in-process.ts) with the same arguments, environment and
+// working directory: beforeAll below prints those before the tests read them.
+const helps = new Map<string, { status: number | null; text: string }>();
+
+const HELP_LINES_OUTSIDE_THE_WALK = [[], ["help"], ["help", "check"]];
+
+function helpEnv(): NodeJS.ProcessEnv {
+  return {
+    PATH: process.env.PATH,
+    HOME: scratch,
+    XDG_CONFIG_HOME: scratch,
+    NO_COLOR: "1",
+    CI: "true",
+    OPENA2A_TELEMETRY: "off",
+  };
+}
+
 function help(args: string[]): string {
+  const key = JSON.stringify(args);
+  let printed = helps.get(key);
+  if (printed === undefined) {
+    printed = printHelp(args);
+    helps.set(key, printed);
+  }
+  expect(printed.status, `ai-trust ${args.join(" ")} exit code`).toBe(0);
+  return printed.text;
+}
+
+function printHelp(args: string[]): { status: number | null; text: string } {
   const run = spawnSync(process.execPath, [CLI_PATH, ...args], {
     cwd: scratch,
-    env: {
-      PATH: process.env.PATH,
-      HOME: scratch,
-      XDG_CONFIG_HOME: scratch,
-      NO_COLOR: "1",
-      CI: "true",
-      OPENA2A_TELEMETRY: "off",
-    },
+    env: helpEnv(),
     encoding: "utf8",
     timeout: 20000,
   });
-  expect(run.status, `ai-trust ${args.join(" ")} exit code`).toBe(0);
-  return (run.stdout ?? "").replace(STRIP_ANSI, "");
+  return { status: run.status, text: (run.stdout ?? "").replace(STRIP_ANSI, "") };
 }
+
+async function printHelpInWorker(args: string[]): Promise<{ status: number | null; text: string }> {
+  const run = await runCliInProcess(args, { cwd: scratch, env: helpEnv() });
+  return { status: run.status, text: run.stdout.replace(STRIP_ANSI, "") };
+}
+
+beforeAll(async () => {
+  if (!existsSync(CLI_PATH)) return;
+  helps.set(JSON.stringify(["--help"]), printHelp(["--help"]));
+  const queue: string[][] = subcommands(helps.get(JSON.stringify(["--help"]))?.text ?? "").map((name) => [name]);
+  while (queue.length > 0) {
+    const path = queue.shift()!;
+    const printed = await printHelpInWorker([...path, "--help"]);
+    helps.set(JSON.stringify([...path, "--help"]), printed);
+    for (const name of subcommands(printed.text)) queue.push([...path, name]);
+  }
+  for (const args of HELP_LINES_OUTSIDE_THE_WALK) helps.set(JSON.stringify(args), await printHelpInWorker(args));
+}, 120000);
 
 /** Subcommand names listed under "Commands:", without the built-in `help`. */
 function subcommands(helpText: string): string[] {

@@ -348,7 +348,22 @@ function seedHome(home: string, cell: Cell): void {
  * ~/.opena2a/config.json after ai-trust's own record of an audit's scans,
  * with nothing else running: ai-trust records them when it shares them.
  */
-async function afterOwnRecord(cell: Cell, dir: string): Promise<Buffer | null> {
+function afterOwnRecord(cell: Cell, dir: string): Promise<Buffer | null> {
+  // The record depends on the two starting files and the flag, not on
+  // --no-deep or the command line, so the cells that share those three share
+  // one reference home, built once and only read afterwards.
+  const key = JSON.stringify([cell.saved.label, cell.legacy.label, cell.flag]);
+  let reference = ownRecords.get(key);
+  if (!reference) {
+    reference = buildOwnRecord(cell, dir);
+    ownRecords.set(key, reference);
+  }
+  return reference;
+}
+
+const ownRecords = new Map<string, Promise<Buffer | null>>();
+
+async function buildOwnRecord(cell: Cell, dir: string): Promise<Buffer | null> {
   const home = join(dir, "reference-home");
   seedHome(home, cell);
   const flag = cell.flag === "--contribute" ? "true" : cell.flag === "--no-contribute" ? "false" : "undefined";

@@ -15,6 +15,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { tmpdir } from "node:os";
+import { runCliInProcess } from "../test-support/cli-in-process";
 import { CREDENTIALS_PROBLEM, registryUrlProblem } from "./utils/registry-url.js";
 
 const CLI_PATH = resolve(__dirname, "../dist/index.js");
@@ -62,6 +63,16 @@ function run(args: string[]): { stdout: string; stderr: string; status: number |
   return { stdout: res.stdout ?? "", stderr: res.stderr ?? "", status: res.status };
 }
 
+/**
+ * The same built CLI, arguments, environment and working directory, loaded
+ * inside this worker (test-support/cli-in-process.ts). check, audit and batch
+ * each refuse the option in a child process in the first three cases; the
+ * cases that call this one read what the refusal prints and its status.
+ */
+function inProcess(args: string[]): Promise<{ stdout: string; stderr: string; status: number | null }> {
+  return runCliInProcess(args, { cwd: scratch, env: isolatedEnv() });
+}
+
 const COMMANDS: Array<{ label: string; args: () => string[] }> = [
   { label: "check", args: () => ["check", "openai", "--no-scan"] },
   { label: "audit", args: () => ["audit", manifest] },
@@ -80,23 +91,23 @@ describe("--registry-url that is not an http(s) URL", () => {
     });
   }
 
-  it("check --json: an error object on stdout with the same text, nothing on stderr, exit 1", () => {
-    const res = run(["--registry-url", "notaurl", "--json", "check", "openai", "--no-scan"]);
+  it("check --json: an error object on stdout with the same text, nothing on stderr, exit 1", async () => {
+    const res = await inProcess(["--registry-url", "notaurl", "--json", "check", "openai", "--no-scan"]);
     expect(JSON.parse(res.stdout)).toEqual({ error: EXPECTED });
     expect(res.stderr).toBe("");
     expect(res.status).toBe(1);
   });
 
-  it("refuses a URL with a scheme other than http or https", () => {
-    const res = run(["--registry-url", "ftp://api.oa2a.org", "batch", "x"]);
+  it("refuses a URL with a scheme other than http or https", async () => {
+    const res = await inProcess(["--registry-url", "ftp://api.oa2a.org", "batch", "x"]);
     expect(res.stderr).toBe(
       'Error: --registry-url must be an http(s) URL, got "ftp://api.oa2a.org". Example: --registry-url https://api.oa2a.org\n',
     );
     expect(res.status).toBe(1);
   });
 
-  it("prints a value with control characters without them", () => {
-    const res = run(["--registry-url", "bad\u009b2Jurl", "batch", "x"]);
+  it("prints a value with control characters without them", async () => {
+    const res = await inProcess(["--registry-url", "bad\u009b2Jurl", "batch", "x"]);
     expect(res.stderr).toBe(
       'Error: --registry-url must be an http(s) URL, got "bad2Jurl". Example: --registry-url https://api.oa2a.org\n',
     );
@@ -109,8 +120,8 @@ const WITH_CREDENTIALS = "http://FAKE-USER:FAKE-PASSWORD@127.0.0.1:9";
 
 describe("--registry-url with credentials in it", () => {
   for (const { label, args } of COMMANDS) {
-    it(`${label}: refused before any request, the value not echoed, exit 1`, () => {
-      const res = run(["--registry-url", WITH_CREDENTIALS, ...args()]);
+    it(`${label}: refused before any request, the value not echoed, exit 1`, async () => {
+      const res = await inProcess(["--registry-url", WITH_CREDENTIALS, ...args()]);
       expect(res.stderr).toBe(`Error: ${CREDENTIALS_PROBLEM}\n`);
       expect(res.stderr).not.toContain("FAKE-PASSWORD");
       expect(res.stdout).toBe("");
@@ -118,8 +129,8 @@ describe("--registry-url with credentials in it", () => {
     });
   }
 
-  it("check --json: the refusal as an error object on stdout, nothing on stderr, exit 1", () => {
-    const res = run(["--registry-url", WITH_CREDENTIALS, "--json", "check", "x", "--no-scan"]);
+  it("check --json: the refusal as an error object on stdout, nothing on stderr, exit 1", async () => {
+    const res = await inProcess(["--registry-url", WITH_CREDENTIALS, "--json", "check", "x", "--no-scan"]);
     expect(JSON.parse(res.stdout)).toEqual({ error: CREDENTIALS_PROBLEM });
     expect(res.stdout).not.toContain("FAKE-PASSWORD");
     expect(res.stderr).toBe("");

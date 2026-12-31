@@ -4,7 +4,7 @@
  * that they were run.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import {
   existsSync,
   mkdirSync,
@@ -25,6 +25,7 @@ const SDIST_URL = "https://files.pythonhosted.org/packages/ab/cd/markerpkg-0.1.t
 
 let root: string;
 let scanTmp: string;
+let sdistRoot: string;
 let pipCalls: string;
 let setupMarker: string;
 let npmArgs: string;
@@ -48,12 +49,35 @@ function sdistEntry(sha256: string): object {
   };
 }
 
+// The source archive is the same for every case and no case changes it, so it
+// is packed once for the file. Its build script leaves a marker if anything
+// runs it; afterEach removes the marker, so a case that ran the script does
+// not fail the cases after it.
+beforeAll(() => {
+  sdistRoot = mkdtempSync(join(tmpdir(), "dl-test-sdist-"));
+  setupMarker = join(sdistRoot, "setup-ran");
+  const src = join(sdistRoot, "src", "markerpkg-0.1");
+  mkdirSync(src, { recursive: true });
+  writeFileSync(
+    join(src, "setup.py"),
+    `open(${JSON.stringify(setupMarker)}, "w").write("ran")\nfrom setuptools import setup\nsetup(name="markerpkg", version="0.1")\n`,
+  );
+  writeFileSync(join(src, "PKG-INFO"), "Metadata-Version: 2.1\nName: markerpkg\nVersion: 0.1\n");
+  const archive = join(sdistRoot, "markerpkg-0.1.tar.gz");
+  execFileSync("tar", ["czf", archive, "-C", join(sdistRoot, "src"), "markerpkg-0.1"]);
+  sdist = readFileSync(archive);
+  sdistSha256 = createHash("sha256").update(sdist).digest("hex");
+});
+
+afterAll(() => {
+  rmSync(sdistRoot, { recursive: true, force: true });
+});
+
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "dl-test-"));
   scanTmp = join(root, "tmp");
   mkdirSync(scanTmp);
   pipCalls = join(root, "pip-calls");
-  setupMarker = join(root, "setup-ran");
   npmArgs = join(root, "npm-args");
 
   const bin = join(root, "bin");
@@ -71,19 +95,6 @@ beforeEach(() => {
     { mode: 0o755 },
   );
 
-  // A source archive whose build script leaves a marker if anything runs it.
-  const src = join(root, "src", "markerpkg-0.1");
-  mkdirSync(src, { recursive: true });
-  writeFileSync(
-    join(src, "setup.py"),
-    `open(${JSON.stringify(setupMarker)}, "w").write("ran")\nfrom setuptools import setup\nsetup(name="markerpkg", version="0.1")\n`,
-  );
-  writeFileSync(join(src, "PKG-INFO"), "Metadata-Version: 2.1\nName: markerpkg\nVersion: 0.1\n");
-  const archive = join(root, "markerpkg-0.1.tar.gz");
-  execFileSync("tar", ["czf", archive, "-C", join(root, "src"), "markerpkg-0.1"]);
-  sdist = readFileSync(archive);
-  sdistSha256 = createHash("sha256").update(sdist).digest("hex");
-
   process.env.PATH = `${bin}:${saved.PATH ?? ""}`;
   process.env.TMPDIR = scanTmp;
 });
@@ -95,6 +106,7 @@ afterEach(() => {
   if (saved.TMPDIR === undefined) delete process.env.TMPDIR;
   else process.env.TMPDIR = saved.TMPDIR;
   rmSync(root, { recursive: true, force: true });
+  rmSync(setupMarker, { force: true });
 });
 
 describe("downloadPackage (PyPI)", () => {
