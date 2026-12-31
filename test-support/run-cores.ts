@@ -9,8 +9,8 @@
  *
  * vitest.config.ts sizes the worker pool with it, and a test file that starts
  * several programs at once inside one worker (src/commands/check-target-table.test.ts,
- * src/contribution-decision-table.test.ts) runs no more than this many at a
- * time. src/scanner/hma-saved-state.test.ts reads the same two variables
+ * src/contribution-decision-table.test.ts, src/contribution-bodies.test.ts)
+ * runs no more than this many at a time. src/scanner/hma-saved-state.test.ts reads the same two variables
  * through src/scanner/cells-at-once.mjs.
  */
 import { availableParallelism } from "node:os";
