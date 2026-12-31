@@ -137,6 +137,7 @@ const LEDGER: Record<string, Row> = {
   "src/docs-links.test.ts": { places: 1, starts: "a docs script", why: ["outside"] },
   "src/docs-samples.test.ts": { places: 1, starts: "the CLI", why: ["outside"] },
   "src/foreign-voice.test.ts": { places: 1, starts: "the CLI", why: ["outside"] },
+  "src/no-registry.test.ts": { places: 2, starts: "npm pack once; the CLI, once per cell", why: ["outside"] },
   "src/proof-shared-tarball.test.ts": { places: 2, starts: "tar; the proof:shared-tarball script", why: ["outside"] },
   "src/readme-short-form.test.ts": { places: 1, starts: "the CLI", why: ["outside"] },
   "src/recording-sidecar.test.ts": { places: 1, starts: "bash with the render script", why: ["outside"] },
