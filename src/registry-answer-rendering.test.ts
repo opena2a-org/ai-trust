@@ -21,9 +21,17 @@
  *   `audit`, which exit with the code `--json` gives (#238);
  * - `check pip:` and `check npm:` are usage errors;
  * - `check pip:<name>` output says pypi, and `check <name> --json` says npm.
+ *
+ * `check --no-scan`, `check --no-scan --json`, `check mcp:<name>`, `batch` and
+ * `audit` each start the CLI as a child process in the first case that runs
+ * them, and so does every case that goes on to a scan. The other cases only
+ * read what the command prints and the status it ends with, and load the same
+ * built file inside the test worker (test-support/cli-in-process.ts), with the
+ * same arguments, environment and working directory.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn } from "node:child_process";
+import { runCliInProcess } from "../test-support/cli-in-process";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -252,22 +260,36 @@ function startRegistry(): Promise<Server> {
   return new Promise((resolveServer) => srv.listen(0, "127.0.0.1", () => resolveServer(srv)));
 }
 
+// Minimal environment: no host config, no consent file, no telemetry.
+function cliEnv(extraEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    HOME: scratch,
+    XDG_CONFIG_HOME: scratch,
+    NO_COLOR: "1",
+    CI: "true",
+    OPENA2A_TELEMETRY: "off",
+    ...extraEnv,
+  };
+  if (process.env.TMPDIR) env.TMPDIR = process.env.TMPDIR;
+  return env;
+}
+
+/** The built CLI loaded inside this worker, for a command that does not scan. */
 function runCli(
   args: string[],
   extraEnv: NodeJS.ProcessEnv = {},
 ): Promise<{ stdout: string; stderr: string; status: number | null }> {
+  return runCliInProcess([...args, "--registry-url", registryUrl], { cwd: scratch, env: cliEnv(extraEnv) });
+}
+
+/** The built CLI as a child process. */
+function runCliChild(
+  args: string[],
+  extraEnv: NodeJS.ProcessEnv = {},
+): Promise<{ stdout: string; stderr: string; status: number | null }> {
   return new Promise((resolveRun, reject) => {
-    // Minimal environment: no host config, no consent file, no telemetry.
-    const env: NodeJS.ProcessEnv = {
-      PATH: process.env.PATH,
-      HOME: scratch,
-      XDG_CONFIG_HOME: scratch,
-      NO_COLOR: "1",
-      CI: "true",
-      OPENA2A_TELEMETRY: "off",
-      ...extraEnv,
-    };
-    if (process.env.TMPDIR) env.TMPDIR = process.env.TMPDIR;
+    const env = cliEnv(extraEnv);
     // Async spawn, not spawnSync: the fixture registry runs in this process.
     const child = spawn(process.execPath, [CLI_PATH, ...args, "--registry-url", registryUrl], {
       cwd: scratch,
@@ -320,8 +342,8 @@ describe("registry answers through the built CLI", () => {
   // runs took longer than the 5 s default.
   describe("control characters in registry strings", { timeout: 30000 }, () => {
     it("check --no-scan prints a listed CVE without them and adds no output line", async () => {
-      const dirty = await runCli(["check", "cve-ctrl", "--no-scan"]);
-      const clean = await runCli(["check", "cve-clean", "--no-scan"]);
+      const dirty = await runCliChild(["check", "cve-ctrl", "--no-scan"]);
+      const clean = await runCliChild(["check", "cve-clean", "--no-scan"]);
 
       expect(dirty.stdout).not.toMatch(CONTROL);
       expect(dirty.stdout.split("\n")).toHaveLength(clean.stdout.split("\n").length);
@@ -330,7 +352,7 @@ describe("registry answers through the built CLI", () => {
     });
 
     it("check --no-scan --json carries the CVE as the registry sent it", async () => {
-      const { stdout, status } = await runCli(["check", "cve-ctrl", "--no-scan", "--json"]);
+      const { stdout, status } = await runCliChild(["check", "cve-ctrl", "--no-scan", "--json"]);
 
       expect(status).toBe(0);
       expect(stdout).not.toMatch(CONTROL);
@@ -361,7 +383,7 @@ describe("registry answers through the built CLI", () => {
     });
 
     it("check mcp:<name> prints the registry's narrative without them", async () => {
-      const { stdout, status } = await runCli(["check", "mcp:rich-mcp"]);
+      const { stdout, status } = await runCliChild(["check", "mcp:rich-mcp"]);
 
       expect(status).toBe(0);
       expect(stdout).not.toMatch(CONTROL);
@@ -373,7 +395,7 @@ describe("registry answers through the built CLI", () => {
     });
 
     it("check mcp:<name> --json carries the narrative as the registry sent it", async () => {
-      const { stdout, status } = await runCli(["check", "mcp:rich-mcp", "--json"]);
+      const { stdout, status } = await runCliChild(["check", "mcp:rich-mcp", "--json"]);
 
       expect(status).toBe(0);
       expect(stdout).not.toMatch(CONTROL);
@@ -390,7 +412,7 @@ describe("registry answers through the built CLI", () => {
         ["batch", "row-ctrl", "--min-trust", "3"],
         ["audit", manifest, "--min-trust", "3"],
       ]) {
-        const { stdout, stderr, status } = await runCli(args);
+        const { stdout, stderr, status } = await runCliChild(args);
 
         expect(status, args.join(" ")).toBe(2);
         expect(stdout, args.join(" ")).not.toMatch(CONTROL);
@@ -408,7 +430,7 @@ describe("registry answers through the built CLI", () => {
       // The answer's name is not one the dependency file lists, so audit
       // reports it and downloads nothing. npm is pointed at the fixture
       // server, which has no such package, in case a download is attempted.
-      const { stdout, stderr } = await runCli(
+      const { stdout, stderr } = await runCliChild(
         ["audit", manifest, "--scan-missing", "--no-contribute"],
         {
           npm_config_registry: registryUrl,
@@ -445,7 +467,7 @@ describe("registry answers through the built CLI", () => {
     it("check prints a failed registry lookup without them before it scans", async () => {
       // npm reads the fixture server, which has no such package, so the scan
       // that follows the failed lookup ends at the download.
-      const { stdout, stderr, status } = await runCli(["check", BAD_BODY_PACKAGE], {
+      const { stdout, stderr, status } = await runCliChild(["check", BAD_BODY_PACKAGE], {
         npm_config_registry: registryUrl,
         npm_config_cache: join(scratch, "npm-cache"),
         npm_config_update_notifier: "false",

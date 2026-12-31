@@ -13,13 +13,18 @@
  * words `ai-trust config contribute status` prints, and OPENA2A_TELEMETRY
  * does not change it.
  *
- * Exercises the built `dist/index.js` end-to-end.
+ * Exercises the built `dist/index.js`. Each command here (the help, the bare
+ * command, --version, `telemetry` and `config contribute`) is started as a
+ * child process at least once; the other runs, which only read what a command
+ * prints and the status it ends with, load the same built file inside the
+ * test worker (test-support/cli-in-process.ts).
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { tmpdir } from "node:os";
+import { runCliInProcess } from "../test-support/cli-in-process";
 
 const CLI_PATH = resolve(__dirname, "../dist/index.js");
 const STRIP_ANSI = /\x1b\[[0-9;]*m/g;
@@ -54,7 +59,13 @@ interface RunOptions {
   opena2aHome?: string;
 }
 
-function run(args: string[], options: RunOptions = {}): { stdout: string; stderr: string; status: number } {
+interface RunResult {
+  stdout: string;
+  stderr: string;
+  status: number;
+}
+
+function runEnv(options: RunOptions): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     NODE_OPTIONS: "",
@@ -66,16 +77,30 @@ function run(args: string[], options: RunOptions = {}): { stdout: string; stderr
   };
   delete env.OPENA2A_TELEMETRY;
   if (options.telemetry !== undefined) env.OPENA2A_TELEMETRY = options.telemetry;
+  return env;
+}
 
+/** The CLI as a child process. */
+function run(args: string[], options: RunOptions = {}): RunResult {
   const res = spawnSync(process.execPath, [CLI_PATH, ...args], {
     encoding: "utf8",
     timeout: 20000,
-    env,
+    env: runEnv(options),
   });
   return {
     stdout: (res.stdout ?? "").replace(STRIP_ANSI, ""),
     stderr: (res.stderr ?? "").replace(STRIP_ANSI, ""),
     status: res.status ?? 1,
+  };
+}
+
+/** The same built CLI, argv and environment, loaded inside this worker. */
+async function inProcess(args: string[], options: RunOptions = {}): Promise<RunResult> {
+  const res = await runCliInProcess(args, { env: runEnv(options) });
+  return {
+    stdout: res.stdout.replace(STRIP_ANSI, ""),
+    stderr: res.stderr.replace(STRIP_ANSI, ""),
+    status: res.status,
   };
 }
 
@@ -113,9 +138,9 @@ describe("--help telemetry line follows the resolved state", { timeout: 60000 },
   });
 
   // Every spelling @opena2a/telemetry accepts as an opt-out.
-  it.each(["off", "OFF", "0", "false", "no"])("reports off under OPENA2A_TELEMETRY=%s", (value) => {
+  it.each(["off", "OFF", "0", "false", "no"])("reports off under OPENA2A_TELEMETRY=%s", async (value) => {
     if (!existsSync(CLI_PATH)) return;
-    const { stdout, status } = run(["--help"], { telemetry: value });
+    const { stdout, status } = await inProcess(["--help"], { telemetry: value });
     expect(status).toBe(0);
 
     const line = telemetryLine(stdout);
@@ -134,19 +159,21 @@ describe("--help telemetry line follows the resolved state", { timeout: 60000 },
     expect(telemetryLine(run(["--help"], { configHome }).stdout)).toMatch(ON);
   });
 
-  it("prints the same line when run with no arguments", () => {
+  it("prints the same line when run with no arguments", async () => {
     if (!existsSync(CLI_PATH)) return;
     expect(telemetryLine(run([]).stdout)).toMatch(ON);
-    expect(telemetryLine(run([], { telemetry: "off" }).stdout)).toMatch(OFF);
+    expect(telemetryLine((await inProcess([], { telemetry: "off" })).stdout)).toMatch(OFF);
   });
 
   it.each([
     { variable: "unset", telemetry: undefined, state: "on" },
     { variable: "off", telemetry: "off", state: "off" },
-  ])("agrees with the --version disclosure (OPENA2A_TELEMETRY $variable: $state)", ({ telemetry, state }) => {
+  ])("agrees with the --version disclosure (OPENA2A_TELEMETRY $variable: $state)", async ({ telemetry, state }) => {
     if (!existsSync(CLI_PATH)) return;
-    const version = run(["--version"], { telemetry });
-    const help = run(["--help"], { telemetry });
+    // --version as a child process with the variable unset, in this worker with it off.
+    const version =
+      telemetry === undefined ? run(["--version"], { telemetry }) : await inProcess(["--version"], { telemetry });
+    const help = await inProcess(["--help"], { telemetry });
 
     expect(version.stderr).toMatch(new RegExp(`Telemetry: ${state}\\b`));
     expect(telemetryLine(help.stdout)).toMatch(new RegExp(`^Usage telemetry is ${state}\\b`));
@@ -156,13 +183,13 @@ describe("--help telemetry line follows the resolved state", { timeout: 60000 },
 describe("`telemetry status` gives steps that turn usage telemetry back on", { timeout: 60000 }, () => {
   const ENABLE = "  toggle: unset OPENA2A_TELEMETRY and run ai-trust telemetry on";
 
-  it("after `telemetry off` is saved, and OPENA2A_TELEMETRY=on leaves it off", () => {
+  it("after `telemetry off` is saved, and OPENA2A_TELEMETRY=on leaves it off", async () => {
     if (!existsSync(CLI_PATH)) return;
     const configHome = mkdtempSync(join(tmpdir(), "ai-trust-telemetry-status-"));
     try {
-      expect(run(["telemetry", "off"], { configHome }).status).toBe(0);
+      expect((await inProcess(["telemetry", "off"], { configHome })).status).toBe(0);
 
-      const { stdout, status } = run(["telemetry", "status"], { configHome, telemetry: "on" });
+      const { stdout, status } = await inProcess(["telemetry", "status"], { configHome, telemetry: "on" });
       expect(status).toBe(0);
       expect(stdout).toMatch(/^ {2}state: +off$/m);
       expect(stdout.split("\n")).toContain(ENABLE);
@@ -180,9 +207,9 @@ describe("`telemetry status` gives steps that turn usage telemetry back on", { t
     expect(stdout).not.toContain("OPENA2A_TELEMETRY=on");
   });
 
-  it("and still names the variable that turns it off while it is on", () => {
+  it("and still names the variable that turns it off while it is on", async () => {
     if (!existsSync(CLI_PATH)) return;
-    const { stdout } = run(["telemetry", "status"]);
+    const { stdout } = await inProcess(["telemetry", "status"]);
     expect(stdout).toMatch(/^ {2}state: +on$/m);
     expect(stdout).toContain("toggle: 'ai-trust telemetry off'  or  OPENA2A_TELEMETRY=off");
   });
@@ -191,34 +218,34 @@ describe("`telemetry status` gives steps that turn usage telemetry back on", { t
 describe("`telemetry on` reports the state in effect (#141)", { timeout: 60000 }, () => {
   const KEPT_OFF = "Telemetry saved as on for ai-trust, but OPENA2A_TELEMETRY keeps it off.";
 
-  it("under OPENA2A_TELEMETRY=off, says the variable keeps it off and agrees with `telemetry status`", () => {
+  it("under OPENA2A_TELEMETRY=off, says the variable keeps it off and agrees with `telemetry status`", async () => {
     if (!existsSync(CLI_PATH)) return;
     const configHome = mkdtempSync(join(tmpdir(), "ai-trust-telemetry-on-"));
     try {
-      expect(run(["telemetry", "off"], { configHome }).status).toBe(0);
+      expect((await inProcess(["telemetry", "off"], { configHome })).status).toBe(0);
 
-      const on = run(["telemetry", "on"], { configHome, telemetry: "off" });
+      const on = await inProcess(["telemetry", "on"], { configHome, telemetry: "off" });
       expect(on.status).toBe(0);
       expect(on.stdout.split("\n")[0]).toBe(KEPT_OFF);
       expect(on.stdout).not.toContain("Telemetry enabled");
       expect(on.stdout).toMatch(/^ {2}state: +off$/m);
       expect(on.stdout.split("\n")).toContain("  Enable: unset OPENA2A_TELEMETRY");
 
-      const status = run(["telemetry", "status"], { configHome, telemetry: "off" });
+      const status = await inProcess(["telemetry", "status"], { configHome, telemetry: "off" });
       expect(status.stdout).toMatch(/^ {2}state: +off$/m);
 
       // The choice was saved: without the variable, usage telemetry is on.
-      expect(run(["telemetry", "status"], { configHome }).stdout).toMatch(/^ {2}state: +on$/m);
+      expect((await inProcess(["telemetry", "status"], { configHome })).stdout).toMatch(/^ {2}state: +on$/m);
     } finally {
       rmSync(configHome, { recursive: true, force: true });
     }
   });
 
-  it("without the variable, says telemetry is enabled and on", () => {
+  it("without the variable, says telemetry is enabled and on", async () => {
     if (!existsSync(CLI_PATH)) return;
     const configHome = mkdtempSync(join(tmpdir(), "ai-trust-telemetry-on-"));
     try {
-      const on = run(["telemetry", "on"], { configHome });
+      const on = await inProcess(["telemetry", "on"], { configHome });
       expect(on.status).toBe(0);
       // The saved choice is shared, so the header names each tool reading it (#230).
       expect(on.stdout.split("\n")[0]).toBe(
@@ -236,9 +263,9 @@ describe("usage telemetry is not called anonymous", { timeout: 60000 }, () => {
   it.each([
     { variable: "unset", telemetry: undefined },
     { variable: "off", telemetry: "off" },
-  ])("--help does not say anonymous (OPENA2A_TELEMETRY $variable)", ({ telemetry }) => {
+  ])("--help does not say anonymous (OPENA2A_TELEMETRY $variable)", async ({ telemetry }) => {
     if (!existsSync(CLI_PATH)) return;
-    const { stdout, stderr, status } = run(["--help"], { telemetry });
+    const { stdout, stderr, status } = await inProcess(["--help"], { telemetry });
     expect(status).toBe(0);
     expect(stdout + stderr).not.toMatch(/anonymous/i);
   });
@@ -287,9 +314,9 @@ describe("--help contribution line follows the saved choice", { timeout: 60000 }
     { state: "on", home: () => onHome },
   ];
 
-  it("with no choice saved, says scan results are not shared and how to share them", () => {
+  it("with no choice saved, says scan results are not shared and how to share them", async () => {
     if (!existsSync(CLI_PATH)) return;
-    const { stdout, status } = run(["--help"], { opena2aHome: notSetHome });
+    const { stdout, status } = await inProcess(["--help"], { opena2aHome: notSetHome });
     expect(status).toBe(0);
 
     const line = contributionLine(stdout);
@@ -299,10 +326,10 @@ describe("--help contribution line follows the saved choice", { timeout: 60000 }
     expect(line).not.toMatch(/may contribute|Disable:/);
   });
 
-  it("after `config contribute off`, says scan results are not shared and how to turn it on", () => {
+  it("after `config contribute off`, says scan results are not shared and how to turn it on", async () => {
     if (!existsSync(CLI_PATH)) return;
     expect(savedOff?.status).toBe(0);
-    const { stdout, status } = run(["--help"], { opena2aHome: offHome });
+    const { stdout, status } = await inProcess(["--help"], { opena2aHome: offHome });
     expect(status).toBe(0);
 
     const line = contributionLine(stdout);
@@ -311,9 +338,9 @@ describe("--help contribution line follows the saved choice", { timeout: 60000 }
     expect(line).not.toMatch(/may contribute|Disable:/);
   });
 
-  it("with on saved, says scan results are shared, how to keep one scan's results local and how to turn it off", () => {
+  it("with on saved, says scan results are shared, how to keep one scan's results local and how to turn it off", async () => {
     if (!existsSync(CLI_PATH)) return;
-    const { stdout, status } = run(["--help"], { opena2aHome: onHome });
+    const { stdout, status } = await inProcess(["--help"], { opena2aHome: onHome });
     expect(status).toBe(0);
 
     const line = contributionLine(stdout);
@@ -322,30 +349,38 @@ describe("--help contribution line follows the saved choice", { timeout: 60000 }
     expect(line).toMatch(/Disable: ai-trust config contribute off$/);
   });
 
-  it.each(STATES)("starts with the line `config contribute status` prints ($state)", ({ home }) => {
+  it.each(STATES)("starts with the line `config contribute status` prints ($state)", async ({ state, home }) => {
     if (!existsSync(CLI_PATH)) return;
-    const status = run(["config", "contribute", "status"], { opena2aHome: home(), telemetry: "off" });
+    // `config contribute status` as a child process with no choice saved, in this worker otherwise.
+    const options = { opena2aHome: home(), telemetry: "off" };
+    const status =
+      state === "not set"
+        ? run(["config", "contribute", "status"], options)
+        : await inProcess(["config", "contribute", "status"], options);
     expect(status.status).toBe(0);
     const statusLine = status.stdout.split("\n")[0];
     expect(statusLine).toMatch(/^Community contribution: /);
 
-    const line = contributionLine(run(["--help"], { opena2aHome: home() }).stdout);
+    const line = contributionLine((await inProcess(["--help"], { opena2aHome: home() })).stdout);
     expect(line.startsWith(`${statusLine}. `)).toBe(true);
   });
 
-  it.each(STATES)("does not change with OPENA2A_TELEMETRY; only the usage telemetry line does ($state)", ({ home }) => {
+  it.each(STATES)("does not change with OPENA2A_TELEMETRY; only the usage telemetry line does ($state)", async ({ home }) => {
     if (!existsSync(CLI_PATH)) return;
-    const unset = run(["--help"], { opena2aHome: home() }).stdout.split("\n");
-    const off = run(["--help"], { opena2aHome: home(), telemetry: "off" }).stdout.split("\n");
+    const unset = (await inProcess(["--help"], { opena2aHome: home() })).stdout.split("\n");
+    const off = (await inProcess(["--help"], { opena2aHome: home(), telemetry: "off" })).stdout.split("\n");
     expect(off).toHaveLength(unset.length);
 
     const differing = unset.flatMap((line, i) => (line === off[i] ? [] : [i]));
     expect(differing).toEqual([unset.indexOf("Telemetry:") + 1]);
   });
 
-  it("cites ai-trust commands that run and flags that check and audit accept", () => {
+  it("cites ai-trust commands that run and flags that check and audit accept", async () => {
     if (!existsSync(CLI_PATH)) return;
-    const lines = STATES.map(({ home }) => contributionLine(run(["--help"], { opena2aHome: home() }).stdout));
+    const lines: string[] = [];
+    for (const { home } of STATES) {
+      lines.push(contributionLine((await inProcess(["--help"], { opena2aHome: home() })).stdout));
+    }
     const cited = (pattern: RegExp) =>
       [...new Set(lines.flatMap((line) => [...line.matchAll(pattern)].map((m) => m[1])))];
     const commands = cited(/\bai-trust ([a-z]+(?: [a-z]+)*)/g);
@@ -363,7 +398,7 @@ describe("--help contribution line follows the saved choice", { timeout: 60000 }
       }
     }
     for (const subcommand of ["check", "audit"]) {
-      const help = run([subcommand, "--help"]).stdout;
+      const help = (await inProcess([subcommand, "--help"])).stdout;
       for (const flag of flags) expect(help).toMatch(new RegExp(`^ +${flag} `, "m"));
     }
   });

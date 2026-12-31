@@ -40,6 +40,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { runCores } from "../test-support/run-cores";
 import { shellArg } from "./utils/shell-arg.js";
 
 const CLI_PATH = resolve(__dirname, "../dist/index.js");
@@ -308,7 +309,9 @@ beforeAll(async () => {
   ttyPreload = join(scratch, "stdin-terminal.cjs");
   writeFileSync(ttyPreload, "process.stdin.isTTY = true;\n");
 
-  await runAll(8);
+  // Eight cells at a time, or fewer when the run may use fewer cores
+  // (test-support/run-cores.ts).
+  await runAll(Math.min(8, runCores()));
 }, 900000);
 
 afterAll(async () => {

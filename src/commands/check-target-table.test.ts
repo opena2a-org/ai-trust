@@ -12,6 +12,15 @@
  * registry and PyPI. A preloaded fetch guard sends PyPI's URL to that server
  * and refuses every other host, so the suite runs offline.
  * Exercises the built `dist/index.js`.
+ *
+ * Where each cell runs. The two cells of a row without --no-scan are child
+ * processes: what they pin is whether the run goes on to download and scan,
+ * with npm started by the CLI and the fetch guard preloaded into the whole
+ * process, and they are the row's end-to-end runs. The two --no-scan cells
+ * only read what the command prints, its exit code and what it asked the
+ * local server, so they load the same `dist/index.js` in this worker
+ * (test-support/cli-in-process.ts), with the same arguments, environment,
+ * working directory and fetch guard.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn, execFileSync } from "node:child_process";
@@ -29,6 +38,8 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { runCores } from "../../test-support/run-cores";
+import { runCliInProcess } from "../../test-support/cli-in-process";
 import { pathToFileURL } from "node:url";
 
 const CLI_PATH = resolve(__dirname, "../../dist/index.js");
@@ -1190,6 +1201,7 @@ const ROWS: Row[] = [
 let scratch: string;
 let tarballName: string;
 let tarball: Buffer;
+let workerFetch: typeof globalThis.fetch | undefined;
 const observed = new Map<string, Observed>();
 
 function cellKey(target: string, mode: Mode): string {
@@ -1274,6 +1286,31 @@ function isolatedEnv(cellDir: string, baseUrl: string): NodeJS.ProcessEnv {
   return env;
 }
 
+/** A cell whose run is a child process: every cell without --no-scan. */
+function runsAsChild(mode: Mode): boolean {
+  return !(MODES[mode] as readonly string[]).includes("--no-scan");
+}
+
+function cellArgs(target: string, mode: Mode, baseUrl: string): string[] {
+  return ["check", target, ...MODES[mode], "--registry-url", baseUrl];
+}
+
+function runChild(args: string[], cellDir: string, env: NodeJS.ProcessEnv): Promise<Omit<Observed, "requests">> {
+  return new Promise((done, fail) => {
+    const child = spawn(process.execPath, [CLI_PATH, ...args], {
+      cwd: cellDir,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk) => (stdout += chunk));
+    child.stderr.on("data", (chunk) => (stderr += chunk));
+    child.on("error", fail);
+    child.on("close", (status) => done({ status, stdout, stderr }));
+  });
+}
+
 async function runCell(target: string, mode: Mode, index: number): Promise<Observed> {
   const cellDir = join(scratch, `cell-${index}`);
   mkdirSync(join(cellDir, "home"), { recursive: true });
@@ -1281,19 +1318,12 @@ async function runCell(target: string, mode: Mode, index: number): Promise<Obser
   const server = await startServer(requests);
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   try {
-    return await new Promise<Observed>((done, fail) => {
-      const child = spawn(
-        process.execPath,
-        [CLI_PATH, "check", target, ...MODES[mode], "--registry-url", baseUrl],
-        { cwd: cellDir, env: isolatedEnv(cellDir, baseUrl), stdio: ["ignore", "pipe", "pipe"] },
-      );
-      let stdout = "";
-      let stderr = "";
-      child.stdout.on("data", (chunk) => (stdout += chunk));
-      child.stderr.on("data", (chunk) => (stderr += chunk));
-      child.on("error", fail);
-      child.on("close", (status) => done({ status, stdout, stderr, requests }));
-    });
+    const args = cellArgs(target, mode, baseUrl);
+    const env = isolatedEnv(cellDir, baseUrl);
+    const run = runsAsChild(mode)
+      ? await runChild(args, cellDir, env)
+      : await runCliInProcess(args, { cwd: cellDir, env });
+    return { ...run, requests };
   } finally {
     server.closeAllConnections();
     await new Promise((closed) => server.close(closed));
@@ -1330,22 +1360,36 @@ beforeAll(async () => {
   tarballName = readdirSync(scratch).find((f) => f.endsWith(".tgz")) ?? "";
   tarball = readFileSync(join(scratch, tarballName));
 
-  const jobs: Array<{ target: string; mode: Mode }> = [];
+  const jobs: Array<{ target: string; mode: Mode; index: number }> = [];
   for (const row of ROWS) {
-    for (const mode of Object.keys(MODES) as Mode[]) jobs.push({ target: row.target, mode });
+    for (const mode of Object.keys(MODES) as Mode[]) jobs.push({ target: row.target, mode, index: jobs.length });
   }
+
+  // The --no-scan cells, in this worker and one at a time, under the fetch
+  // guard the child cells preload: importing it here puts it on this worker's
+  // fetch, and afterAll takes it off.
+  workerFetch = globalThis.fetch;
+  await import(/* @vite-ignore */ pathToFileURL(join(scratch, "fetch-guard.mjs")).href);
+  for (const { target, mode, index } of jobs.filter((job) => !runsAsChild(job.mode))) {
+    observed.set(cellKey(target, mode), await runCell(target, mode, index));
+  }
+  globalThis.fetch = workerFetch;
+
+  const childJobs = jobs.filter((job) => runsAsChild(job.mode));
   let next = 0;
   const worker = async () => {
-    while (next < jobs.length) {
-      const index = next++;
-      const { target, mode } = jobs[index];
+    while (next < childJobs.length) {
+      const { target, mode, index } = childJobs[next++];
       observed.set(cellKey(target, mode), await runCell(target, mode, index));
     }
   };
-  await Promise.all(Array.from({ length: 8 }, worker));
+  // Eight cells at a time, or fewer when the run may use fewer cores
+  // (test-support/run-cores.ts).
+  await Promise.all(Array.from({ length: Math.min(8, runCores()) }, worker));
 }, 600_000);
 
 afterAll(() => {
+  if (workerFetch) globalThis.fetch = workerFetch;
   if (scratch) rmSync(scratch, { recursive: true, force: true });
 });
 
