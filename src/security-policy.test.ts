@@ -95,9 +95,18 @@ describe("security reports: AIM-001 exemption record", () => {
       .find((l) => l.startsWith("Trigger keywords:"));
     expect(line).toBeDefined();
     const listed = (line!.match(/`[^`]+`/g) ?? []).map((k) => k.slice(1, -1));
-    const matching = pkg.keywords.filter(
-      (k) => k.includes("agent") || k.includes("a2a"),
+    // The rule of the pinned scanner (hackmyagent 0.34.0): a keyword is read
+    // by its parts, so `opena2a`, one part, is not a trigger as it was under
+    // the "contains" rule of 0.33.2. None of this package's keywords pairs
+    // `agent` with `user`, `http`, `https`, `proxy` or `base`, the network
+    // senses that rule leaves out.
+    const AGENT_PARTS = new Set(["agent", "agents", "agentic", "a2a"]);
+    const matching = pkg.keywords.filter((k) =>
+      k.trim().toLowerCase().split(/[-_./\s]+/).some((part) => AGENT_PARTS.has(part)),
     );
+    for (const k of pkg.keywords) {
+      expect(k).not.toMatch(/(?:user|http|https|proxy)[-_./\s]+agent|agent[-_./\s]+base/i);
+    }
     expect([...listed].sort()).toEqual([...matching].sort());
   });
 

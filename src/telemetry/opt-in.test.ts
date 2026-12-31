@@ -11,7 +11,6 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
-import { createRequire } from "node:module";
 import {
   readContributeChoice,
   shouldPromptContribute,
@@ -54,7 +53,7 @@ describe("readContributeChoice", () => {
   beforeEach(() => {
     tempHome = createTempDir();
     process.env.OPENA2A_HOME = tempHome;
-    _resetBackend(true);
+    _resetBackend();
   });
 
   afterEach(() => {
@@ -85,7 +84,7 @@ describe("readContributeChoice", () => {
   });
 
   it("returns undefined for the defaults @opena2a/shared writes on any save", () => {
-    // The bundled scanner saves the file on every run, filling in these
+    // A scanner before 0.34.0 saves the file on every run, filling in these
     // defaults; no choice was made.
     writeConfig(tempHome, {
       version: 1,
@@ -96,11 +95,73 @@ describe("readContributeChoice", () => {
   });
 });
 
-describe("readContributeChoice with the @opena2a/shared backend", () => {
-  const sharedConfig = createRequire(import.meta.url)("@opena2a/shared") as {
-    incrementScanCount(): number;
-    shouldPromptContribute(): boolean;
+/**
+ * A tool that saves ~/.opena2a/config.json through @opena2a/shared 0.1.2:
+ * opena2a-cli, and hackmyagent before 0.34.0. Written out from the published
+ * package's dist/user-config.js, which ai-trust no longer installs: every save
+ * fills in that package's defaults (loadUserConfig, saveUserConfig), and the
+ * file is `.opena2a/config.json` under the home directory, whatever
+ * OPENA2A_HOME says (getUserConfigDir, getUserConfigPath).
+ */
+function toolSavingThroughShared(home: string) {
+  const file = path.join(home, ".opena2a", "config.json");
+  type Section = Record<string, unknown>;
+  const defaults = () => ({
+    version: 1,
+    contribute: { enabled: false, consentedAt: null, consentVersion: "1.0" } as Section,
+    registry: { url: "" } as Section,
+    llm: { enabled: false, consentedAt: null, consentVersion: "1.0" } as Section,
+    preferences: { rememberedChoices: {} } as Section,
+    telemetry: { scanCount: 0, contributePromptDismissedAt: null } as Section,
+  });
+  function load(): ReturnType<typeof defaults> {
+    const base = defaults();
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, "utf-8"));
+      return {
+        ...base,
+        ...parsed,
+        contribute: { ...base.contribute, ...parsed.contribute },
+        registry: { ...base.registry, ...parsed.registry },
+        llm: { ...base.llm, ...parsed.llm },
+        preferences: { ...base.preferences, ...parsed.preferences },
+        telemetry: { ...base.telemetry, ...parsed.telemetry },
+      };
+    } catch {
+      return base;
+    }
+  }
+  function save(config: ReturnType<typeof defaults>): void {
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(file, JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
+  }
+  return {
+    setContributeEnabled(enabled: boolean): void {
+      const config = load();
+      config.contribute.enabled = enabled;
+      config.contribute.consentedAt = enabled ? new Date().toISOString() : null;
+      save(config);
+    },
+    incrementScanCount(): number {
+      const config = load();
+      config.telemetry.scanCount = ((config.telemetry.scanCount as number) ?? 0) + 1;
+      save(config);
+      return config.telemetry.scanCount as number;
+    },
+    dismissContributePrompt(): void {
+      const config = load();
+      config.telemetry.contributePromptDismissedAt = new Date().toISOString();
+      save(config);
+    },
   };
+}
+
+// HOME is a temporary directory and OPENA2A_HOME is unset, as on a person's
+// machine, so the store is ~/.opena2a/config.json: the file the other
+// OpenA2A tools write, and the one ai-trust wrote through @opena2a/shared
+// before it kept the store itself.
+describe("readContributeChoice on ~/.opena2a/config.json, the file other OpenA2A tools write", () => {
+  let sharedConfig: ReturnType<typeof toolSavingThroughShared>;
   let tempHome: string;
   let savedHome: string | undefined;
 
@@ -110,6 +171,7 @@ describe("readContributeChoice with the @opena2a/shared backend", () => {
     process.env.HOME = tempHome;
     delete process.env.OPENA2A_HOME;
     _resetBackend();
+    sharedConfig = toolSavingThroughShared(tempHome);
   });
 
   afterEach(() => {
@@ -123,9 +185,7 @@ describe("readContributeChoice with the @opena2a/shared backend", () => {
   }
 
   // The saved files of src/contribution-decision-table.test.ts, read as
-  // decision.test.ts reads them. First in this block: @opena2a/shared returns
-  // a shallow copy of its defaults when there is no file, so a later save of
-  // true with no file changes the defaults this process reads.
+  // decision.test.ts reads them.
   it.each([
     ["no", undefined, null],
     ["a true", true, '{"contribute":{"enabled":true,"decidedAt":"2026-01-01T00:00:00.000Z"}}\n'],
@@ -172,16 +232,12 @@ describe("readContributeChoice with the @opena2a/shared backend", () => {
     expect(readContributeChoice()).toBe(false);
   });
 
-  // ai-trust 0.7.6 saved a "no" with these two calls and nothing else.
-  const shared = sharedConfig as typeof sharedConfig & {
-    setContributeEnabled(enabled: boolean): void;
-    dismissContributePrompt(): void;
-  };
+  // ai-trust 0.7.6 saved a "no" with setContributeEnabled(false) and
+  // dismissContributePrompt() of @opena2a/shared, and nothing else.
 
   /**
-   * Start from the file the bundled scanner leaves after `scans` scans with
-   * no choice made. Written out, because @opena2a/shared changes its own
-   * defaults in place when it saves with no file, as earlier tests here do.
+   * Start from the file a scanner before 0.34.0 leaves after `scans` scans
+   * with no choice made.
    */
   function scannerFile(scans: number): void {
     fs.mkdirSync(path.join(tempHome, ".opena2a"), { recursive: true });
@@ -196,8 +252,8 @@ describe("readContributeChoice with the @opena2a/shared backend", () => {
     scannerFile(0);
     expect(hasUnmarkedOff()).toBe(true);
     expect(readContributeChoice()).toBeUndefined();
-    shared.setContributeEnabled(false);
-    shared.dismissContributePrompt();
+    sharedConfig.setContributeEnabled(false);
+    sharedConfig.dismissContributePrompt();
     const dismissedAt = (readConfig(path.join(tempHome, ".opena2a")) as {
       telemetry: { contributePromptDismissedAt: string };
     }).telemetry.contributePromptDismissedAt;
@@ -213,8 +269,8 @@ describe("readContributeChoice with the @opena2a/shared backend", () => {
 
   it("marks that no before a bundled scanner scan, not only on a read (#133)", () => {
     scannerFile(2);
-    shared.setContributeEnabled(false);
-    shared.dismissContributePrompt();
+    sharedConfig.setContributeEnabled(false);
+    sharedConfig.dismissContributePrompt();
     expect(recordEarlierNo()).toBe(true);
     // The scan that follows raises the count to 3, the consent tip's.
     sharedConfig.incrementScanCount();
@@ -224,8 +280,8 @@ describe("readContributeChoice with the @opena2a/shared backend", () => {
 
   it("cannot tell a no saved from the third scan on from the consent tip, and flags it", () => {
     scannerFile(3);
-    shared.setContributeEnabled(false);
-    shared.dismissContributePrompt();
+    sharedConfig.setContributeEnabled(false);
+    sharedConfig.dismissContributePrompt();
     expect(recordEarlierNo()).toBe(false);
     expect(readContributeChoice()).toBeUndefined();
     expect(hasUnmarkedOff()).toBe(true);
@@ -239,8 +295,10 @@ describe("readContributeChoice with the @opena2a/shared backend", () => {
     scannerFile(2);
     // The scanner's third scan counts first, then shows the tip and dismisses it.
     sharedConfig.incrementScanCount();
-    expect(sharedConfig.shouldPromptContribute()).toBe(true);
-    shared.dismissContributePrompt();
+    // The off in that file is a default, not a choice, so the tip is due.
+    expect(shouldPromptContribute()).toBe(true);
+    sharedConfig.dismissContributePrompt();
+    expect(shouldPromptContribute()).toBe(false);
     expect(readContributeChoice()).toBeUndefined();
     expect(homeConfig().contribute).not.toHaveProperty("decidedAt");
   });
@@ -262,7 +320,7 @@ describe("readContributeChoice with the @opena2a/shared backend", () => {
     "reads an off saved by `opena2a config contribute off` with %i scans counted as no choice, so audit asks (#141)",
     (scans) => {
       scannerFile(scans);
-      shared.setContributeEnabled(false);
+      sharedConfig.setContributeEnabled(false);
       expect(recordEarlierNo()).toBe(false);
       expect(readContributeChoice()).toBeUndefined();
       expect(homeConfig().contribute).not.toHaveProperty("decidedAt");
@@ -273,7 +331,7 @@ describe("readContributeChoice with the @opena2a/shared backend", () => {
   it("reads that off as off after a choice saved through ai-trust, so audit does not ask (#141)", () => {
     scannerFile(0);
     saveContributeChoice(true);
-    shared.setContributeEnabled(false);
+    sharedConfig.setContributeEnabled(false);
     expect(readContributeChoice()).toBe(false);
     expect(auditAsks()).toBe(false);
   });
@@ -283,6 +341,160 @@ describe("readContributeChoice with the @opena2a/shared backend", () => {
     sharedConfig.incrementScanCount();
     expect(readContributeChoice()).toBe(true);
   });
+
+  // A choice recorded before ai-trust kept the store itself: the file as
+  // @opena2a/shared 0.1.2 left it, read with nothing else written.
+  it("reads a yes recorded through @opena2a/shared as yes", () => {
+    sharedConfig.incrementScanCount();
+    sharedConfig.setContributeEnabled(true);
+    expect(readContributeChoice()).toBe(true);
+    expect(homeConfig().contribute).toMatchObject({ enabled: true });
+  });
+
+  it("reads a no recorded through ai-trust on @opena2a/shared as no", () => {
+    // What `ai-trust config contribute off` wrote through that package: the
+    // off, the dismissal, and the `decidedAt` mark ai-trust adds itself.
+    sharedConfig.incrementScanCount();
+    sharedConfig.setContributeEnabled(false);
+    sharedConfig.dismissContributePrompt();
+    const file = path.join(tempHome, ".opena2a", "config.json");
+    const config = JSON.parse(fs.readFileSync(file, "utf-8"));
+    config.contribute.decidedAt = "2026-06-01T00:00:00.000Z";
+    fs.writeFileSync(file, JSON.stringify(config, null, 2) + "\n");
+
+    expect(readContributeChoice()).toBe(false);
+    for (let i = 0; i < 5; i++) sharedConfig.incrementScanCount();
+    expect(readContributeChoice()).toBe(false);
+    expect(shouldPromptContribute()).toBe(false);
+  });
+
+  it("reads no choice, and shares nothing, with no file", () => {
+    expect(fs.existsSync(path.join(tempHome, ".opena2a"))).toBe(false);
+    expect(readContributeChoice()).toBeUndefined();
+    for (const command of ["check", "audit"] as const) {
+      const decision = decideContribution({
+        command,
+        flag: undefined,
+        saved: readContributeChoice(),
+        interactive: false,
+        scanned: 1,
+      });
+      expect(decision.send).toBe(false);
+    }
+    // Reading wrote nothing.
+    expect(fs.existsSync(path.join(tempHome, ".opena2a"))).toBe(false);
+  });
+
+  it("keeps the scan count and the tip dismissal another tool recorded", () => {
+    for (let i = 0; i < 4; i++) sharedConfig.incrementScanCount();
+    sharedConfig.dismissContributePrompt();
+    const dismissedAt = (readConfig(path.join(tempHome, ".opena2a")) as {
+      telemetry: { contributePromptDismissedAt: string };
+    }).telemetry.contributePromptDismissedAt;
+
+    // Dismissed within the last 30 days: no tip, and the count goes on from 4.
+    expect(shouldPromptContribute()).toBe(false);
+    expect(incrementScanCount()).toBe(5);
+    expect(readConfig(path.join(tempHome, ".opena2a")).telemetry).toMatchObject({
+      scanCount: 5,
+      contributePromptDismissedAt: dismissedAt,
+    });
+  });
+
+  it("saves a choice as @opena2a/shared did: the time of a yes, null for a no, the consent version", () => {
+    saveContributeChoice(true);
+    expect(homeConfig().contribute).toMatchObject({
+      enabled: true,
+      consentedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+      consentVersion: "1.0",
+    });
+    saveContributeChoice(false);
+    expect(homeConfig().contribute).toMatchObject({
+      enabled: false,
+      consentedAt: null,
+      consentVersion: "1.0",
+    });
+    expect(readContributeChoice()).toBe(false);
+  });
+
+  it.each([
+    ["null", "null"],
+    ["an array", "[]"],
+    ["a contribute section that is a string", '{"contribute":"on","telemetry":7}'],
+  ])("reads %s in the file as no choice, and still saves a choice over it", (_name, file) => {
+    fs.mkdirSync(path.join(tempHome, ".opena2a"), { recursive: true });
+    fs.writeFileSync(path.join(tempHome, ".opena2a", "config.json"), file);
+    expect(readContributeChoice()).toBeUndefined();
+    expect(shouldPromptContribute()).toBe(false);
+    expect(incrementScanCount()).toBe(1);
+    saveContributeChoice(false);
+    expect(readContributeChoice()).toBe(false);
+  });
+});
+
+describe("the store is ai-trust's own", () => {
+  const SRC = path.resolve(__dirname, "..");
+  const sources = (dir: string): string[] =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) return sources(full);
+      return /\.(?:ts|tsx|mts|cts|js|mjs|cjs)$/.test(entry.name) ? [full] : [];
+    });
+  // require("..."), import("...") and import/export ... from "...", with the
+  // package itself or a path inside it.
+  const LOADS_SHARED =
+    /(?:\brequire\s*\(|\bimport\s*\(|\bfrom\s|\bimport\s)\s*["'`]@opena2a\/shared(?:\/[^"'`]*)?["'`]/;
+
+  it("nothing under src/ requires or imports @opena2a/shared", () => {
+    const files = sources(SRC);
+    expect(files.length).toBeGreaterThan(50);
+    const loading = files.filter((file) => LOADS_SHARED.test(fs.readFileSync(file, "utf-8")));
+    expect(loading.map((file) => path.relative(SRC, file))).toEqual([]);
+  });
+
+  it("that search finds each way of loading the package", () => {
+    const pkg = ["@opena2a", "shared"].join("/");
+    for (const line of [
+      `const shared = require("${pkg}");`,
+      `const shared = require('${pkg}');`,
+      `const shared = await import("${pkg}");`,
+      `import { isContributeEnabled } from "${pkg}";`,
+      `import "${pkg}";`,
+      `export * from "${pkg}/dist/user-config.js";`,
+    ]) {
+      expect(LOADS_SHARED.test(line), line).toBe(true);
+    }
+    expect(LOADS_SHARED.test(`/** The config file as ${pkg} saves it. */`)).toBe(false);
+  });
+
+  it("package.json names @opena2a/shared in no dependency list", () => {
+    const pkg = JSON.parse(fs.readFileSync(path.join(SRC, "..", "package.json"), "utf-8"));
+    for (const list of ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]) {
+      expect(Object.keys(pkg[list] ?? {}), list).not.toContain("@opena2a/shared");
+    }
+    expect(pkg.overrides).toBeUndefined();
+  });
+
+  it("OPENA2A_HOME moves the store, and nothing is written under the home directory", () => {
+    const home = createTempDir();
+    const other = createTempDir();
+    const savedHome = process.env.HOME;
+    process.env.HOME = home;
+    process.env.OPENA2A_HOME = other;
+    _resetBackend();
+    try {
+      saveContributeChoice(true);
+      expect(readContributeChoice()).toBe(true);
+      expect(fs.existsSync(path.join(other, "config.json"))).toBe(true);
+      expect(fs.existsSync(path.join(home, ".opena2a"))).toBe(false);
+    } finally {
+      process.env.HOME = savedHome;
+      delete process.env.OPENA2A_HOME;
+      _resetBackend();
+      cleanupDir(home);
+      cleanupDir(other);
+    }
+  });
 });
 
 describe("incrementScanCount", () => {
@@ -291,7 +503,7 @@ describe("incrementScanCount", () => {
   beforeEach(() => {
     tempHome = createTempDir();
     process.env.OPENA2A_HOME = tempHome;
-    _resetBackend(true);
+    _resetBackend();
   });
 
   afterEach(() => {
@@ -339,7 +551,7 @@ describe("saveContributeChoice", () => {
   beforeEach(() => {
     tempHome = createTempDir();
     process.env.OPENA2A_HOME = tempHome;
-    _resetBackend(true);
+    _resetBackend();
   });
 
   afterEach(() => {
@@ -380,7 +592,7 @@ describe("shouldPromptContribute", () => {
   beforeEach(() => {
     tempHome = createTempDir();
     process.env.OPENA2A_HOME = tempHome;
-    _resetBackend(true);
+    _resetBackend();
   });
 
   afterEach(() => {
@@ -437,7 +649,7 @@ describe("recordScanAndMaybeShowTip", () => {
   beforeEach(() => {
     tempHome = createTempDir();
     process.env.OPENA2A_HOME = tempHome;
-    _resetBackend(true);
+    _resetBackend();
   });
 
   afterEach(() => {

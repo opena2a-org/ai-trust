@@ -249,7 +249,6 @@ describe("AIT-01 registry-client timeout hardening", () => {
         "@opena2a/cli-ui",
         "@opena2a/contribute",
         "@opena2a/registry-client",
-        "@opena2a/shared",
         "@opena2a/telemetry",
         "chalk",
         "commander",
