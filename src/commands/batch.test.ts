@@ -61,6 +61,41 @@ describe("batch command", () => {
     process.exitCode = savedExitCode;
   });
 
+  // `check` exits 2 for an answer the registry gives a warning or blocked
+  // verdict; `batch` on the same answer exits 2 too, in both output formats.
+  it.each([
+    ["warning", 3, "2"],
+    ["warnings", 2, "2"],
+    ["blocked", 0, "0"],
+    ["failed", 4, "4"],
+  ])(
+    "exits 2 for a %s verdict at trust level %i with --min-trust %s, in text and with --json",
+    async (verdict, trustLevel, minTrust) => {
+      const answers = {
+        results: [
+          { name: "pkg-a", found: true, packageType: "mcp_server", trustLevel: 4, verdict: "safe" },
+          { name: "pkg-b", found: true, packageType: "mcp_server", trustLevel, verdict },
+        ],
+        meta: { total: 2, found: 2, notFound: 0 },
+      };
+      const exitCodes: Array<typeof process.exitCode> = [];
+      for (const format of [[], ["--json"]]) {
+        vi.mocked(RegistryClient).mockImplementation(function () {
+          return { checkTrust: vi.fn(), batchQuery: vi.fn().mockResolvedValue(structuredClone(answers)) } as any;
+        });
+        process.exitCode = undefined;
+
+        await createProgram().parseAsync([
+          "node", "test", ...format, "batch", "pkg-a", "pkg-b", "--min-trust", minTrust,
+        ]);
+
+        exitCodes.push(process.exitCode);
+      }
+
+      expect(exitCodes).toEqual([2, 2]);
+    },
+  );
+
   it("queries multiple packages in a single batch", async () => {
     const mockBatchQuery = vi.fn().mockResolvedValue({
       results: [

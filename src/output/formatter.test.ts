@@ -1943,6 +1943,48 @@ describe("formatBatchResults", () => {
       expect(lines).toContain("  Next: ai-trust audit package.json --scan-missing");
     });
 
+    it("names a dependency with a warning verdict at the minimum trust level, and the check command for it", () => {
+      const response = makeBatchResponse([
+        aiPackage,
+        makeTrustAnswer({ name: "warned-mcp", trustLevel: 2, trustScore: 0.8, verdict: "warning" }),
+      ]);
+      const lines = plain(formatBatchResults(response, 2, { file: "package.json" }));
+
+      expect(lines).toContain(
+        "  Audit failed: 1 dependency has a warning or blocked verdict: warned-mcp (warning)"
+      );
+      expect(lines).toContain("  Next: ai-trust check warned-mcp");
+      expect(lines).toContain("  Inspect flagged:   ai-trust check warned-mcp");
+      expect(lines.join("\n")).not.toMatch(/meets? minimum trust level/);
+    });
+
+    it("names a blocked dependency at --min-trust 0, where no level is below the minimum", () => {
+      const response = makeBatchResponse([
+        makeTrustAnswer({ name: "blocked-mcp", trustLevel: 0, trustScore: 0.2, verdict: "blocked" }),
+        makeTrustAnswer({ name: "failed-mcp", trustLevel: 1, trustScore: 0.3, verdict: "failed" }),
+      ]);
+      const lines = plain(formatBatchResults(response, 0, { file: "package.json" }));
+
+      expect(lines).toContain(
+        "  Audit failed: 2 dependencies have a warning or blocked verdict: blocked-mcp (blocked), failed-mcp (blocked)"
+      );
+      expect(lines).toContain("  Next: ai-trust check blocked-mcp");
+      expect(lines.join("\n")).not.toMatch(/meets? minimum trust level/);
+    });
+
+    it("names a dependency with a warning verdict after the ones below the level", () => {
+      const response = makeBatchResponse([
+        makeTrustAnswer({ name: "risky-mcp", trustLevel: 1, verdict: "warning" }),
+        makeTrustAnswer({ name: "warned-mcp", trustLevel: 3, verdict: "warnings" }),
+      ]);
+      const lines = plain(formatBatchResults(response, 2, { file: "package.json" }));
+
+      expect(lines).toContain(
+        "  Audit failed: 1 dependency is below minimum trust level 2: risky-mcp; 1 with a warning or blocked verdict: warned-mcp (warning)"
+      );
+      expect(lines).toContain("  Next: ai-trust check risky-mcp");
+    });
+
     it("gives the check command for the first package below the level when none is missing", () => {
       const response = makeBatchResponse([
         aiPackage,
