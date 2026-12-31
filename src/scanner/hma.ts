@@ -806,8 +806,10 @@ async function runHmaWithArgs(
       if (stdout.trim()) {
         try {
           return parseHmaOutput(stdout);
-        } catch {
-          // Fall through to throw
+        } catch (parseErr: unknown) {
+          // A report that parsed and has the wrong shape is the reason the
+          // scan fails; anything else falls through to the scanner's error.
+          if (parseErr instanceof HmaReportShapeError) throw parseErr;
         }
       }
     }
@@ -815,6 +817,100 @@ async function runHmaWithArgs(
     // decide on a retry, and adds the "HMA scan failed: " prefix itself.
     throw err;
   }
+}
+
+/**
+ * A report that parsed as JSON and does not have the shape of a scanner
+ * report. The scan fails with its message, whatever the scanner's exit code.
+ */
+class HmaReportShapeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "HmaReportShapeError";
+  }
+}
+
+/**
+ * A record of the report's `findings` list as it arrives: any field can be
+ * missing or hold a value of another type. `readFinding` turns it into an
+ * `HmaFinding`.
+ */
+type RawHmaFinding = { readonly [K in keyof HmaFinding]?: unknown };
+
+const SEVERITIES: ReadonlyArray<HmaFinding["severity"]> = ["critical", "high", "medium", "low"];
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** What a value of the wrong type is, for an error message: its kind, never its content. */
+function shapeOf(value: unknown): string {
+  if (value === null) return "null";
+  if (Array.isArray(value)) return "a list";
+  if (typeof value === "object") return "an object";
+  return `a ${typeof value}`;
+}
+
+/**
+ * The severity of a record: one of the four words, in any letter case and
+ * with spaces around it. A record with any other value, or none, is read as
+ * high: a severity that cannot be read does not lower the result.
+ */
+function readSeverity(value: unknown): HmaFinding["severity"] {
+  if (typeof value !== "string") return "high";
+  const word = value.trim().toLowerCase();
+  return SEVERITIES.find((severity) => severity === word) ?? "high";
+}
+
+/**
+ * `score` or `maxScore` of the report: undefined when the report has none,
+ * so the caller's default applies. A value that is not a finite number, or a
+ * `maxScore` that is not above 0, is not a score the verdict can be read
+ * from, and the scan fails.
+ */
+function readScore(value: unknown, field: "score" | "maxScore"): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw new HmaReportShapeError(
+      `the scanner's report has a "${field}" that is not a finite number (${shapeOf(value)})`,
+    );
+  }
+  if (field === "maxScore" && value <= 0) {
+    throw new HmaReportShapeError(`the scanner's report has a "maxScore" that is not above 0`);
+  }
+  return value;
+}
+
+/**
+ * One record of the report's `findings` list. The scanner lists only failed
+ * checks there, each with `passed: false` and one of the four severities, so
+ * a record is read as passed only when its `passed` is the boolean `true`,
+ * and a record with no known severity is read as high. A field of the wrong
+ * type is left out, or read as "" when the result needs a string. The text
+ * of a finding can quote the scanned files, a key in them included, so its
+ * name, description, message and fix are masked.
+ */
+function readFinding(entry: unknown, index: number): HmaFinding {
+  if (!isRecord(entry)) {
+    throw new HmaReportShapeError(
+      `the scanner's report has a "findings" entry that is not an object (entry ${index + 1} is ${shapeOf(entry)})`,
+    );
+  }
+  const f: RawHmaFinding = entry;
+  const finding: HmaFinding = {
+    checkId: typeof f.checkId === "string" ? f.checkId : "",
+    name: typeof f.name === "string" ? maskSecrets(f.name) : "",
+    description: typeof f.description === "string" ? maskSecrets(f.description) : "",
+    category: typeof f.category === "string" ? f.category : "",
+    severity: readSeverity(f.severity),
+    passed: f.passed === true,
+    message: maskSecrets(String(f.message ?? "")),
+  };
+  if (typeof f.file === "string") finding.file = f.file;
+  if (typeof f.line === "number") finding.line = f.line;
+  if (typeof f.fix === "string") finding.fix = maskSecrets(f.fix);
+  if (typeof f.attackClass === "string") finding.attackClass = f.attackClass;
+  return finding;
 }
 
 function parseHmaOutput(stdout: string): HmaScanResult {
@@ -834,7 +930,20 @@ function parseHmaOutput(stdout: string): HmaScanResult {
     throw new Error("No JSON output found from HMA scan");
   }
 
-  const raw = JSON.parse(jsonStr);
+  const parsed: unknown = JSON.parse(jsonStr);
+  if (!isRecord(parsed)) {
+    throw new HmaReportShapeError("the scanner's report is not a JSON object");
+  }
+  // Each field read below is checked where it is read.
+  const raw: Record<string, any> = parsed;
+
+  const rawFindings: unknown = raw.findings;
+  if (rawFindings !== undefined && !Array.isArray(rawFindings)) {
+    throw new HmaReportShapeError(
+      `the scanner's report has a "findings" that is not a list (${shapeOf(rawFindings)})`,
+    );
+  }
+  const findings = ((rawFindings ?? []) as unknown[]).map(readFinding);
 
   // `allFindings` lists every executed check (passed + failed); `findings` is
   // failures only. Prefer the former as the executed-checks count, falling
@@ -852,28 +961,14 @@ function parseHmaOutput(stdout: string): HmaScanResult {
   ).length;
 
   const result: HmaScanResult = {
-    score: raw.score ?? 0,
-    maxScore: raw.maxScore ?? 100,
+    score: readScore(raw.score, "score") ?? 0,
+    maxScore: readScore(raw.maxScore, "maxScore") ?? 100,
     checksEvaluated,
     ...(Array.isArray(raw.allFindings)
       ? { checksPassed: executed.filter((f) => f?.passed === true).length }
       : {}),
     staticChecksEvaluated,
-    // The text of a finding can quote the scanned files, a key in them
-    // included.
-    findings: (raw.findings ?? []).map((f: Record<string, unknown>) => ({
-      checkId: f.checkId ?? "",
-      name: maskSecretsIn(f.name ?? ""),
-      description: maskSecretsIn(f.description ?? ""),
-      category: f.category ?? "",
-      severity: f.severity ?? "low",
-      passed: f.passed ?? true,
-      message: maskSecrets(String(f.message ?? "")),
-      file: f.file,
-      line: f.line,
-      fix: maskSecretsIn(f.fix),
-      attackClass: f.attackClass as string | undefined,
-    })),
+    findings,
     projectType: raw.projectType ?? "unknown",
     timestamp: raw.timestamp ?? new Date().toISOString(),
   };
