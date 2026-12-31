@@ -129,6 +129,7 @@ const LEDGER: Record<string, Row> = {
   "src/check-signal-cleanup.test.ts": { places: 2, starts: "tar; the CLI from a copy of the install", why: ["outside"] },
   "src/cli-output-conventions.test.ts": { places: 1, starts: "node with the CLI", why: ["outside"] },
   "src/commands/check.test.ts": { places: 2, starts: "jq, with a filter the docs give, when jq is on PATH", why: ["outside"] },
+  "src/contribution-bodies.test.ts": { places: 2, starts: "npm pack once; the CLI with the real scanner, once per cell", why: ["outside"] },
   "src/contribution-queue-backlog.test.ts": { places: 2, starts: "npm pack; the CLI", why: ["outside"] },
   "src/contribution-queue-registry.test.ts": { places: 1, starts: "node with an inline module", why: ["outside"] },
   "src/corpus-harness.test.ts": { places: 2, starts: "the corpus harness script", why: ["outside"] },

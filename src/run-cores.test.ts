@@ -49,11 +49,13 @@ describe("the cores a test run may use", () => {
   it("no test file sizes a pool of its own from the machine's cores", () => {
     // hma-saved-state reads the same two variables through
     // src/scanner/cells-at-once.mjs, which keeps it to at least 2 cells and
-    // at most the machine's cores; the two tables read this rule.
+    // at most the machine's cores; the two tables and the test of the shared
+    // bodies read this rule.
     for (const [file, rule] of [
       ["src/scanner/hma-saved-state.test.ts", "cellsAtOnce()"],
       ["src/commands/check-target-table.test.ts", "runCores()"],
       ["src/contribution-decision-table.test.ts", "runCores()"],
+      ["src/contribution-bodies.test.ts", "runCores()"],
     ]) {
       const text = readFileSync(resolve(ROOT, file), "utf8");
       expect(text, file).not.toContain("availableParallelism");
