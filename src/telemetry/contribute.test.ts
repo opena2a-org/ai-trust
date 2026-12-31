@@ -9,9 +9,13 @@
  *     queueEvent, never with contribute.scanResult, which sends the queue
  *     on its own
  *   - flushQueue delegates to @opena2a/contribute
- *   - submitContribution queues each scan's summary when contribution is
- *     saved as on and sends it at once otherwise, flushes, sends each scan,
- *     and never throws
+ *   - submitContribution, with the default registry, queues each scan's
+ *     summary when contribution is saved as on and sends it at once
+ *     otherwise, flushes, sends each scan, signed when the signing key is
+ *     set, and never throws
+ *   - submitContribution, with any other registry, sends the summaries at
+ *     once under the word "anonymous", leaves the queue alone and sends each
+ *     scan unsigned
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
@@ -53,8 +57,10 @@ import {
   flushQueue,
   sendScanPing,
   scanPingsSettled,
+  UNSIGNED_NOTICE,
   type ContributionPayload,
 } from "./contribute.js";
+import { DEFAULT_REGISTRY_URL } from "../utils/registry-url.js";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { HmaFinding } from "../scanner/hma.js";
@@ -358,6 +364,9 @@ describe("submitContribution", () => {
     publishScanMock.mockReset();
   });
 
+  /** A registry that is not the default one. The mocks answer in its place; nothing connects to it. */
+  const LOOPBACK_REGISTRY_URL = "http://127.0.0.1:9";
+
   function scan(name: string, version: string): { name: string; scanResult: ScanResult } {
     return {
       name,
@@ -379,7 +388,7 @@ describe("submitContribution", () => {
   }
 
   it("queues each scan's summary, flushes once, then sends each scan's per-check results", async () => {
-    await submitContribution([scan("pkg-a", "1.0.0"), scan("pkg-b", "2.0.0")], "http://localhost:1", {
+    await submitContribution([scan("pkg-a", "1.0.0"), scan("pkg-b", "2.0.0")], DEFAULT_REGISTRY_URL, {
       ecosystem: "pypi",
       type: "mcp_server",
     });
@@ -390,7 +399,7 @@ describe("submitContribution", () => {
     ]);
     expect(contribute.scanResult).not.toHaveBeenCalled();
     expect(contribute.flush).toHaveBeenCalledOnce();
-    expect(contribute.flush).toHaveBeenCalledWith("http://localhost:1", undefined);
+    expect(contribute.flush).toHaveBeenCalledWith(DEFAULT_REGISTRY_URL, undefined);
     expect(submitBatch).not.toHaveBeenCalled();
     expect(publishScanMock.mock.calls.map(([s]) => [s.name, s.version, s.ecosystem, s.type])).toEqual([
       ["pkg-a", "1.0.0", "pypi", "mcp_server"],
@@ -406,7 +415,7 @@ describe("submitContribution", () => {
     });
 
     it("sends each scan's summary at once, in one batch under the word anonymous, and queues none", async () => {
-      await submitContribution([scan("pkg-a", "1.0.0"), scan("pkg-b", "2.0.0")], "http://localhost:1", {
+      await submitContribution([scan("pkg-a", "1.0.0"), scan("pkg-b", "2.0.0")], DEFAULT_REGISTRY_URL, {
         ecosystem: "pypi",
       });
 
@@ -414,7 +423,7 @@ describe("submitContribution", () => {
       expect(queueEvent).not.toHaveBeenCalled();
       expect(submitBatch).toHaveBeenCalledOnce();
       const [batch, url] = vi.mocked(submitBatch).mock.calls[0];
-      expect(url).toBe("http://localhost:1");
+      expect(url).toBe(DEFAULT_REGISTRY_URL);
       expect(batch.contributorToken).toBe("anonymous");
       expect(batch.events.map((e) => [e.type, e.tool, e.package])).toEqual([
         ["scan_result", "ai-trust", { name: "pkg-a", version: "1.0.0", ecosystem: "pypi" }],
@@ -433,6 +442,23 @@ describe("submitContribution", () => {
       });
       // Summaries an earlier run queued still go, with the flush.
       expect(contribute.flush).toHaveBeenCalledOnce();
+      expect(contribute.flush).toHaveBeenCalledWith(DEFAULT_REGISTRY_URL, undefined);
+      expect(publishScanMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("sends one anonymous batch to a registry that is not the default one, and does not flush the queue", async () => {
+      await submitContribution([scan("pkg-a", "1.0.0"), scan("pkg-b", "2.0.0")], LOOPBACK_REGISTRY_URL, {
+        ecosystem: "npm",
+      });
+
+      expect(queueEvent).not.toHaveBeenCalled();
+      expect(contribute.scanResult).not.toHaveBeenCalled();
+      expect(contribute.flush).not.toHaveBeenCalled();
+      expect(submitBatch).toHaveBeenCalledOnce();
+      const [batch, url] = vi.mocked(submitBatch).mock.calls[0];
+      expect(url).toBe(LOOPBACK_REGISTRY_URL);
+      expect(batch.contributorToken).toBe("anonymous");
+      expect(batch.events.map((e) => e.package?.name)).toEqual(["pkg-a", "pkg-b"]);
       expect(publishScanMock).toHaveBeenCalledTimes(2);
     });
 
@@ -465,9 +491,160 @@ describe("submitContribution", () => {
     publishScanMock.mockRejectedValue(new Error("offline"));
 
     await expect(
-      submitContribution([scan("pkg-a", "1.0.0")], "http://localhost:1", { ecosystem: "npm" }),
+      submitContribution([scan("pkg-a", "1.0.0")], DEFAULT_REGISTRY_URL, { ecosystem: "npm" }),
     ).resolves.toBeUndefined();
+    expect(contribute.flush).toHaveBeenCalledOnce();
     expect(publishScanMock).toHaveBeenCalledOnce();
+  });
+
+  // The queue file is the contribute library's, shared with the other
+  // OpenA2A tools, and goes with the contributor token: a run given another
+  // registry shares its own scans with it and leaves the queue alone.
+  describe("with contribution saved as on and a registry that is not the default one", () => {
+    it("queues nothing, does not flush, and sends this run's summaries in one anonymous batch to that registry", async () => {
+      await submitContribution([scan("pkg-a", "1.0.0"), scan("pkg-b", "2.0.0")], LOOPBACK_REGISTRY_URL, {
+        ecosystem: "pypi",
+        type: "mcp_server",
+      });
+
+      expect(queueEvent).not.toHaveBeenCalled();
+      expect(contribute.scanResult).not.toHaveBeenCalled();
+      expect(contribute.flush).not.toHaveBeenCalled();
+      expect(submitBatch).toHaveBeenCalledOnce();
+      const [batch, url] = vi.mocked(submitBatch).mock.calls[0];
+      expect(url).toBe(LOOPBACK_REGISTRY_URL);
+      expect(batch.contributorToken).toBe("anonymous");
+      expect(batch.events.map((e) => [e.type, e.tool, e.package])).toEqual([
+        ["scan_result", "ai-trust", { name: "pkg-a", version: "1.0.0", ecosystem: "pypi" }],
+        ["scan_result", "ai-trust", { name: "pkg-b", version: "2.0.0", ecosystem: "pypi" }],
+      ]);
+      // The per-check results still go to the registry of the run.
+      expect(publishScanMock.mock.calls.map(([s]) => [s.name, s.version, s.ecosystem, s.type])).toEqual([
+        ["pkg-a", "1.0.0", "pypi", "mcp_server"],
+        ["pkg-b", "2.0.0", "pypi", "mcp_server"],
+      ]);
+    });
+
+    it("keeps no summary when that registry does not accept the batch, and still publishes the scan", async () => {
+      vi.mocked(submitBatch).mockResolvedValueOnce(false);
+
+      await expect(
+        submitContribution([scan("pkg-a", "1.0.0")], LOOPBACK_REGISTRY_URL, { ecosystem: "npm" }),
+      ).resolves.toBeUndefined();
+
+      expect(submitBatch).toHaveBeenCalledOnce();
+      expect(queueEvent).not.toHaveBeenCalled();
+      expect(contribute.flush).not.toHaveBeenCalled();
+      expect(publishScanMock).toHaveBeenCalledOnce();
+    });
+
+    it("resolves when the batch and the send both fail", async () => {
+      vi.mocked(submitBatch).mockRejectedValueOnce(new Error("offline"));
+      publishScanMock.mockRejectedValue(new Error("offline"));
+
+      await expect(
+        submitContribution([scan("pkg-a", "1.0.0")], LOOPBACK_REGISTRY_URL, { ecosystem: "npm" }),
+      ).resolves.toBeUndefined();
+      expect(queueEvent).not.toHaveBeenCalled();
+      expect(contribute.flush).not.toHaveBeenCalled();
+      expect(publishScanMock).toHaveBeenCalledOnce();
+    });
+  });
+
+  // A scan is signed as source=ci only for the default registry.
+  describe("signing with AI_TRUST_CI_SIGNING_KEY", () => {
+    const KEY_ENV = "AI_TRUST_CI_SIGNING_KEY";
+    // A fixed 32-byte seed (base64), as first-party-signing.test.ts uses.
+    const KEY = Buffer.alloc(32, 7).toString("base64");
+    let original: string | undefined;
+    let errSpy: ReturnType<typeof vi.spyOn>;
+    let stderrSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      original = process.env[KEY_ENV];
+      delete process.env[KEY_ENV];
+      errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+      stderrSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    });
+
+    afterEach(() => {
+      if (original === undefined) delete process.env[KEY_ENV];
+      else process.env[KEY_ENV] = original;
+      errSpy.mockRestore();
+      stderrSpy.mockRestore();
+    });
+
+    /** Everything the run wrote to stderr, without colour codes. */
+    function stderrText(): string {
+      return [...errSpy.mock.calls, ...stderrSpy.mock.calls]
+        .map((args) => args.map(String).join(" "))
+        .join("\n")
+        .replace(/\u001b\[[0-9;]*m/g, "");
+    }
+
+    /** The second argument of each publishScan call: the signer, or undefined. */
+    function signers(): unknown[] {
+      return publishScanMock.mock.calls.map((call) => call[1]);
+    }
+
+    it("sends no signer and prints nothing when the key is unset, whatever the registry", async () => {
+      await submitContribution([scan("pkg-a", "1.0.0")], DEFAULT_REGISTRY_URL, { ecosystem: "npm" });
+      await submitContribution([scan("pkg-a", "1.0.0")], LOOPBACK_REGISTRY_URL, { ecosystem: "npm" });
+
+      expect(signers()).toEqual([undefined, undefined]);
+      expect(stderrText()).toBe("");
+    });
+
+    it("passes publishScan a source=ci signer for the default registry, and prints nothing", async () => {
+      process.env[KEY_ENV] = KEY;
+
+      await submitContribution([scan("pkg-a", "1.0.0"), scan("pkg-b", "2.0.0")], DEFAULT_REGISTRY_URL, {
+        ecosystem: "npm",
+      });
+
+      expect(signers()).toHaveLength(2);
+      for (const signer of signers()) {
+        const provenance = (signer as { sign(scan: object): { source: string } }).sign({
+          name: "pkg-a",
+          score: 80,
+          maxScore: 100,
+        });
+        expect(provenance.source).toBe("ci");
+      }
+      expect(stderrText()).toBe("");
+    });
+
+    it("signs for the default registry written with a trailing slash or an upper-case host", async () => {
+      process.env[KEY_ENV] = KEY;
+
+      await submitContribution([scan("pkg-a", "1.0.0")], "https://api.oa2a.org/", { ecosystem: "npm" });
+      await submitContribution([scan("pkg-a", "1.0.0")], "https://API.OA2A.ORG", { ecosystem: "npm" });
+
+      expect(signers().map((signer) => typeof signer)).toEqual(["object", "object"]);
+      expect(contribute.flush).toHaveBeenCalledTimes(2);
+      expect(stderrText()).toBe("");
+    });
+
+    it("sends no signer to a registry that is not the default one, and says so on stderr once per run", async () => {
+      process.env[KEY_ENV] = KEY;
+
+      await submitContribution([scan("pkg-a", "1.0.0"), scan("pkg-b", "2.0.0")], LOOPBACK_REGISTRY_URL, {
+        ecosystem: "npm",
+      });
+
+      expect(publishScanMock).toHaveBeenCalledTimes(2);
+      expect(signers()).toEqual([undefined, undefined]);
+      expect(stderrText().split("\n")).toEqual([UNSIGNED_NOTICE]);
+      expect(UNSIGNED_NOTICE).toMatch(/unsigned/);
+      expect(UNSIGNED_NOTICE).toMatch(/default registry/);
+      expect(stderrText()).not.toContain(KEY);
+      expect(stderrText()).not.toContain(KEY.slice(0, 8));
+
+      // A second call in the same process prints nothing more.
+      await submitContribution([scan("pkg-c", "3.0.0")], "http://api.oa2a.org", { ecosystem: "npm" });
+      expect(signers()).toEqual([undefined, undefined, undefined]);
+      expect(stderrText().split("\n")).toEqual([UNSIGNED_NOTICE]);
+    });
   });
 
   // #129: the queued event carried verdict "pass" whatever the findings were.

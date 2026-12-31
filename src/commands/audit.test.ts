@@ -1829,7 +1829,11 @@ describe("audit command", () => {
     });
   });
 
-  it("contributes silently once consent is given (no per-scan contribution line)", async () => {
+  // The registry client and the contribute library are mocked: nothing is sent.
+  it.each([
+    ["the default registry", "https://api.oa2a.org", [["https://api.oa2a.org", undefined]]],
+    ["a registry that is not the default one", "https://api.test.com", []],
+  ])("contributes silently once consent is given (no per-scan contribution line), with %s", async (_what, registryUrl, flushes) => {
     vi.mocked(parseDependencyFile).mockResolvedValue([{ name: "quiet-pkg" }]);
     vi.mocked(contribute.flush).mockResolvedValue(true);
     const mockPublishScan = vi
@@ -1868,7 +1872,7 @@ describe("audit command", () => {
     try {
       const program = createProgram();
       await program.parseAsync([
-        "node", "test", "audit", "package.json", "--scan-missing", "--contribute",
+        "node", "test", "--registry-url", registryUrl, "audit", "package.json", "--scan-missing", "--contribute",
       ]);
     } finally {
       stderrSpy.mockRestore();
@@ -1877,7 +1881,9 @@ describe("audit command", () => {
 
     // The contribution still happens...
     expect(sentSummaryPackages()).toEqual([{ name: "quiet-pkg", ecosystem: "npm" }]);
-    expect(contribute.flush).toHaveBeenCalled();
+    expect(vi.mocked(submitBatch).mock.calls.map(([, url]) => url)).toEqual([registryUrl]);
+    // ...and the queue is flushed only to the default registry.
+    expect(vi.mocked(contribute.flush).mock.calls).toEqual(flushes);
     expect(mockPublishScan).toHaveBeenCalled();
     // ...but nothing about it is printed.
     const printed = [

@@ -1,24 +1,25 @@
 /**
- * A run that shares sends the summaries still queued from earlier runs,
- * with the contributor token, whatever the saved choice is, and a summary
- * of its own scan.
+ * A run given a registry that is not the default one shares its own scan
+ * with it and leaves the contribution queue alone.
  *
  * The contribute library queues a scan's summary (the check counts) in
  * ~/.opena2a/contribute-queue.json only when contribution is saved as on,
- * and a summary stays queued when its upload failed. Without a saved on,
- * `check --contribute` sends its scan's summary at once, under the word
- * `anonymous` as the scan ping is, and queues nothing. submitContribution
- * flushes the whole queue on every run that shares, so `check --contribute`
- * with contribution saved off also sends a summary an earlier run left
- * queued, and the batch that carries it carries the contributor token. The
- * README and docs/use-cases/contribute-scans.md say so; this file holds them
- * to it.
+ * and a summary stays queued when its upload failed. The file is the
+ * library's, shared with the other OpenA2A tools, and its batches carry the
+ * contributor token. A run that uses the default registry queues there with
+ * contribution saved as on and flushes the whole queue whenever it shares;
+ * src/telemetry/contribute.test.ts and contribution-queue-registry.test.ts
+ * hold it to that. A run given another registry sends its scan's summary
+ * at once, under the word `anonymous` as the scan ping is, whatever the
+ * saved choice is: it adds nothing to the queue, and a summary an earlier
+ * run left there is neither sent nor removed. docs/commands.md and
+ * docs/use-cases/contribute-scans.md say so; this file holds them to it.
  *
  * Each case runs the built `dist/index.js` with its own HOME against one
  * local server that plays both registries, as the decision table does: the
  * npm registry `npm pack` downloads the package from, and the trust
- * registry, which has no data for the package and captures each batch
- * posted to /api/v1/contribute.
+ * registry, given with --registry-url, which has no data for the package
+ * and captures each batch posted to /api/v1/contribute.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawn, execFileSync } from "node:child_process";
@@ -33,7 +34,6 @@ const CLI_PATH = resolve(__dirname, "../dist/index.js");
 const PACKAGE = "queue-backlog-fixture-pkg";
 const EARLIER_PACKAGE = "earlier-run-fixture-pkg";
 const SEEDED_AT = "2026-01-01T00:00:00.000Z";
-const HEX_64 = /^[0-9a-f]{64}$/;
 
 /** Contribution saved as off, as `ai-trust config contribute off` saves it. */
 const SAVED_OFF = `{"contribute":{"enabled":false,"decidedAt":"${SEEDED_AT}"}}\n`;
@@ -244,27 +244,27 @@ afterAll(async () => {
   if (scratch) rmSync(scratch, { recursive: true, force: true });
 });
 
-describe("check --contribute with contribution saved off", () => {
+describe("check --contribute with contribution saved off and a registry that is not the default one", () => {
   it("has a built CLI to run", () => {
     expect(existsSync(CLI_PATH)).toBe(true);
   });
 
-  it("sends a summary an earlier run left queued with the contributor token, and this scan's summary as anonymous", async () => {
+  it("sends this scan's summary as anonymous, and leaves a summary an earlier run queued where it is, unsent", async () => {
     if (!existsSync(CLI_PATH)) return;
     const run = await runCheck("q1", [QUEUED_SUMMARY]);
 
     const summaries = eventsOfType(run.batches, "scan_result");
-    expect(summaries.map((e) => e.package?.name).sort()).toEqual([EARLIER_PACKAGE, PACKAGE].sort());
-    expect(tokenOfSummary(run.batches, EARLIER_PACKAGE)).toMatch(HEX_64);
+    expect(summaries.map((e) => e.package?.name)).toEqual([PACKAGE]);
     expect(tokenOfSummary(run.batches, PACKAGE)).toBe("anonymous");
+    expect(tokenOfSummary(run.batches, EARLIER_PACKAGE)).toBeUndefined();
 
     // The scan itself still sends its ping, as `anonymous`, and its per-check results.
     expect(eventsOfType(run.batches, "scan_ping").map((e) => e.package?.name)).toEqual([PACKAGE]);
-    expect(run.batches.filter((b) => (b.events ?? []).some((e) => e.type === "scan_ping")).map((b) => b.contributorToken)).toEqual(["anonymous"]);
+    expect(run.batches.map((b) => b.contributorToken)).toEqual(["anonymous", "anonymous"]);
     expect(run.published).toBe(true);
 
-    // The registry accepted the batch, so the queue is empty afterwards.
-    expect(run.queue?.events ?? []).toEqual([]);
+    // The queue holds what it held: nothing added, nothing sent, nothing removed.
+    expect(run.queue).toEqual({ events: [QUEUED_SUMMARY] });
   }, 120000);
 
   // #123: the summary of a scan shared with --contribute alone was never sent.
@@ -280,17 +280,19 @@ describe("check --contribute with contribution saved off", () => {
   }, 120000);
 });
 
-describe("check --contribute with contribution saved on", () => {
+describe("check --contribute with contribution saved on and a registry that is not the default one", () => {
   // #123: the summary's counts and score were computed from the scanner's
   // findings, which list only the checks that failed: 0 checks and a score
   // of 0 for a scan the terminal and the published scan score 100.
-  it("sends this scan's summary with the contributor token, the scan's score and its passed checks", async () => {
+  it("sends this scan's summary as anonymous, with the scan's score and its passed checks, and leaves the queue as it was", async () => {
     if (!existsSync(CLI_PATH)) return;
-    const run = await runCheck("q3", [], SAVED_ON);
+    const run = await runCheck("q3", [QUEUED_SUMMARY], SAVED_ON);
 
     const summaries = eventsOfType(run.batches, "scan_result");
     expect(summaries.map((e) => e.package?.name)).toEqual([PACKAGE]);
-    expect(tokenOfSummary(run.batches, PACKAGE)).toMatch(HEX_64);
+    expect(tokenOfSummary(run.batches, PACKAGE)).toBe("anonymous");
+    // No batch carries the contributor token: the ping and the summary are both anonymous.
+    expect(run.batches.map((b) => b.contributorToken)).toEqual(["anonymous", "anonymous"]);
 
     const summary = summaries[0].scanSummary;
     expect(typeof run.result.score).toBe("number");
@@ -304,6 +306,7 @@ describe("check --contribute with contribution saved on", () => {
         (summary?.low ?? 0),
     );
     expect(run.published).toBe(true);
-    expect(run.queue?.events ?? []).toEqual([]);
+    // This scan's summary is not queued, and the earlier one is neither sent nor removed.
+    expect(run.queue).toEqual({ events: [QUEUED_SUMMARY] });
   }, 120000);
 });

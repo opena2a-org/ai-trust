@@ -1,6 +1,9 @@
 /**
  * Summaries queued with contribution saved as on go out once, in one batch,
- * to the registry the run was given (#271).
+ * to the registry the run was given (#271). The queue is written and sent
+ * only by a run that uses the default registry, so each case gives the run
+ * the default registry URL; contribution-queue-backlog.test.ts holds what a
+ * run given another registry does.
  *
  * submitContribution queued each summary through the contribute library's
  * contribute.scanResult, which sends the queue on its own whenever it holds
@@ -22,8 +25,8 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const MODULE_PATH = resolve(__dirname, "../dist/telemetry/contribute.js");
-/** The registry the run is given. The recorder answers in its place; nothing connects to it. */
-const REGISTRY_URL = "http://127.0.0.1:9";
+/** The default registry. The recorder answers in its place; nothing connects to it. */
+const REGISTRY_URL = "https://api.oa2a.org";
 const HEX_64 = /^[0-9a-f]{64}$/;
 const SAVED_AT = "2026-01-01T00:00:00.000Z";
 
@@ -174,7 +177,7 @@ describe("summaries queued with contribution saved as on (#271)", () => {
     expect(existsSync(MODULE_PATH)).toBe(true);
   });
 
-  it("go once, in one batch to the registry the run was given and none to api.oa2a.org, when ten are queued", () => {
+  it("go once, in one batch to the default registry the run was given, when ten are queued", () => {
     if (!existsSync(MODULE_PATH)) return;
     const names = Array.from({ length: 10 }, (_, i) => `queue-registry-pkg-${i}`);
 

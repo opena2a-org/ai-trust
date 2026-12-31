@@ -162,6 +162,8 @@ ai-trust check server-filesystem --no-registry                         # ask the
 
 The package index still receives the name of each package the run downloads. Usage telemetry has its own switch, `OPENA2A_TELEMETRY=off` or `ai-trust telemetry off`, and `--no-registry` does not change it.
 
+With a registry other than the default one, `https://api.oa2a.org`, a run that shares its scans (`--contribute`, or contribution saved as on) shares only its own scans with that registry: the scan ping, each scan's summary and its per-check results. The summaries go at once, in one batch under the word `anonymous`, also when contribution is saved as on, and a batch that registry does not accept is not kept. The contribution queue, `~/.opena2a/contribute-queue.json`, is left alone: nothing is added to it, and what it holds is neither sent nor removed, and stays for a run that uses the default registry. The per-check results are sent unsigned. Scans are signed only in a run against the default registry with `AI_TRUST_CI_SIGNING_KEY` set; with that variable set and another registry, the run prints one dim line on stderr, `Scans are sent unsigned: the registry of this run is not the default one (https://api.oa2a.org), and AI_TRUST_CI_SIGNING_KEY signs scans only for the default registry.` The default registry is recognised by its scheme, host and port: `https://api.oa2a.org/` and `https://API.OA2A.ORG` are the default, and `http://api.oa2a.org`, `https://api.oa2a.org:8443` and any other host are not.
+
 ## Trust levels
 
 | Level | Label | Description |
