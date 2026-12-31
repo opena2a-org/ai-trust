@@ -148,9 +148,19 @@ ai-trust check server-filesystem --json                                # JSON ou
 ai-trust audit package.json --json                                     # JSON audit output
 ai-trust check server-filesystem --no-color                            # disable colored output
 ai-trust check server-filesystem --registry-url http://localhost:8080  # custom registry endpoint
+ai-trust check server-filesystem --no-registry                         # ask the registry nothing, scan locally
 ```
 
 `--registry-url` takes an http or https URL. Any other value stops the command before it runs, with exit code 1 and one line on stderr, `Error: --registry-url must be an http(s) URL, got "<value>". Example: --registry-url https://api.oa2a.org`. With `--json`, the same text is printed on stdout as `{"error": "..."}`. A URL with a user name or password in it (`user:password@` after its `//`) stops the command the same way, without printing the value: `Error: --registry-url must not include credentials (user:password@). ai-trust sends no credentials to the registry; pass the URL without them. Example: --registry-url https://api.oa2a.org`.
+
+`--no-registry` asks the OpenA2A Registry nothing and shares nothing with it on that run. It goes before or after the command.
+
+- `check <name> --no-registry` skips the registry lookup, and for a `skill:` or `mcp:` target the narrative read, downloads the package from its package index (npm or PyPI) and scans it on this machine. It prints `Registry not asked (--no-registry).` on stderr, and the result carries no registry score. With `--no-scan` as well nothing is left to do: a usage error, exit code 1.
+- `audit <file> --no-registry` sends no batch of the names in the dependency file. Every dependency is downloaded and scanned on this machine, as `--scan-missing` scans the ones the registry has no data for, with no question on a terminal and with no limit of 100 dependencies. Where the report would say the registry has no data for a dependency, it says `Registry not asked`: that dependency could not be scanned. The `ai-trust check` commands it gives as next steps carry `--no-registry`. `--json` carries `"registryAsked": false`.
+- `batch --no-registry` is a usage error, exit code 1: `batch` only asks the registry.
+- The scans of such a run are not shared, as with `--no-contribute`, whatever choice is saved. With `--contribute` as well, one line on stderr says `--no-registry` wins.
+
+The package index still receives the name of each package the run downloads. Usage telemetry has its own switch, `OPENA2A_TELEMETRY=off` or `ai-trust telemetry off`, and `--no-registry` does not change it.
 
 ## Trust levels
 

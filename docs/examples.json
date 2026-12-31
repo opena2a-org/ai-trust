@@ -40,6 +40,7 @@
     "ai-trust check server-filesystem --json": "Without --no-scan, check downloads the package from npm and scans it. \"npx ai-trust check server-filesystem --no-scan --json\" is in \"run\".",
     "ai-trust check server-filesystem --no-color": "Without --no-scan, check downloads the package from npm and scans it.",
     "ai-trust check server-filesystem --registry-url http://localhost:8080": "Names a registry the reader runs on localhost:8080, and without --no-scan, check downloads the package from npm and scans it.",
+    "ai-trust check server-filesystem --no-registry": "With --no-registry, check asks the registry nothing, downloads the package from npm and scans it.",
     "ai-trust check @modelcontextprotocol/server-postgres --json": "Without --no-scan, check downloads the package from npm and scans it.",
     "ai-trust check server-github": "Without --no-scan, check downloads the package from npm and scans it.",
     "ai-trust check mcp/server-memory": "Without --no-scan, check downloads the package from npm and scans it.",

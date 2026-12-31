@@ -194,20 +194,31 @@ function outOfScopeNamesLine(unrelated: TrustAnswer[]): string {
  * The out-of-scope libraries the registry does not have, every one by name:
  * audit exits 2 for each, and the preview above may not show it.
  */
-function notFoundLibrariesLines(unrelated: TrustAnswer[]): string[] {
+function notFoundLibrariesLines(unrelated: TrustAnswer[], registryAsked = true): string[] {
   const names = unrelated.filter((r) => !r.found).map((r) => r.name);
   if (names.length === 0) return [];
-  return [`  ${chalk.yellow("Not found in registry:")} ${names.join(", ")}`];
+  const label = registryAsked ? "Not found in registry:" : `${REGISTRY_NOT_ASKED}, not scanned:`;
+  return [`  ${chalk.yellow(label)} ${names.join(", ")}`];
 }
+
+/** What `audit --no-registry` says where the report would say the registry has no data. */
+const REGISTRY_NOT_ASKED = "Registry not asked";
+
+/** Added to the `ai-trust check` commands that report gives as next steps. */
+const NO_REGISTRY_OPTION = " --no-registry";
 
 /**
  * The Unclassified section of a batch. Every name is listed: audit exits 2
  * for each one the registry does not have.
  */
-function unclassifiedSectionLines(unknown: TrustAnswer[]): string[] {
+function unclassifiedSectionLines(unknown: TrustAnswer[], registryAsked = true): string[] {
   return [
     divider("Unclassified"),
-    chalk.dim(`  Not in registry and not on the known-library list. Classify them:`),
+    chalk.dim(
+      registryAsked
+        ? `  Not in registry and not on the known-library list. Classify them:`
+        : `  ${REGISTRY_NOT_ASKED}, not scanned and not on the known-library list. Check them:`,
+    ),
     ...unknown.map((pkg) => `  ${chalk.yellow("│")} ${pkg.name}`),
   ];
 }
@@ -891,6 +902,12 @@ export interface BatchResultsOptions {
    * PACKAGE column is cut; without one every name is printed whole.
    */
   terminalWidth?: number;
+  /**
+   * False for `audit --no-registry`, which sends no batch: a dependency with
+   * `found: false` is then one the run could not scan, and the text says
+   * "Registry not asked" where it would say the registry has no data.
+   */
+  registryAsked?: boolean;
 }
 
 /**
@@ -915,9 +932,11 @@ function gateFailureLines(
   if (notFound.length > 0) {
     const one = notFound.length === 1;
     reasons.push(
-      `${notFound.length} ${one ? "dependency is" : "dependencies are"} not in the registry and ${
-        one ? "was" : "were"
-      } not scanned: ${notFound.join(", ")}`
+      opts.registryAsked === false
+        ? `${notFound.length} ${one ? "dependency was" : "dependencies were"} not scanned (${REGISTRY_NOT_ASKED}): ${notFound.join(", ")}`
+        : `${notFound.length} ${one ? "dependency is" : "dependencies are"} not in the registry and ${
+            one ? "was" : "were"
+          } not scanned: ${notFound.join(", ")}`
     );
   }
   if (below.length > 0) {
@@ -949,7 +968,9 @@ function gateFailureLines(
     next = `ai-trust audit ${shellArg(opts.file)} --scan-missing`;
   } else if (notFound.length > 0 || below.length > 0 || flagged.length > 0) {
     const name = notFound[0] ?? below[0] ?? String(gate.flagged[0].name);
-    next = `ai-trust check ${shellArg(opts.ecosystem === "pypi" ? `pip:${name}` : name)}`;
+    next = `ai-trust check ${shellArg(opts.ecosystem === "pypi" ? `pip:${name}` : name)}${
+      opts.registryAsked === false ? NO_REGISTRY_OPTION : ""
+    }`;
   } else {
     // Only packages --type excluded fail: look them up as the type the
     // registry has them under.
@@ -972,17 +993,20 @@ const MAX_LISTED_CHECK_COMMANDS = 3;
  * A Next Steps step with one `ai-trust check` command for each name, aligned
  * under the first, the first MAX_LISTED_CHECK_COMMANDS of them followed by a
  * count of the rest, which the sections above list. Names come from the
- * registry or a dependency file, so each is quoted for the shell.
+ * registry or a dependency file, so each is quoted for the shell. `options`
+ * is added to each command: ` --no-registry` after `audit --no-registry`, so
+ * the step does not ask the registry about a name the audit did not send.
  */
 function checkCommandSteps(
   label: string,
   names: string[],
   ecosystem: "npm" | "pypi",
   labelWidth = BATCH_STEP_LABEL_WIDTH,
+  options = "",
 ): string[] {
   const commands = names
     .slice(0, MAX_LISTED_CHECK_COMMANDS)
-    .map((n) => `ai-trust check ${shellArg(ecosystem === "pypi" ? `pip:${n}` : n)}`);
+    .map((n) => `ai-trust check ${shellArg(ecosystem === "pypi" ? `pip:${n}` : n)}${options}`);
   const rest = names.length - MAX_LISTED_CHECK_COMMANDS;
   if (rest > 0) commands.push(chalk.dim(`+ ${rest} more, listed above`));
   return commands.map((command, i) =>
@@ -1032,6 +1056,8 @@ export function formatBatchResults(
   opts: BatchResultsOptions = {},
 ): string {
   const ecosystem = opts.ecosystem ?? "npm";
+  const registryAsked = opts.registryAsked !== false;
+  const checkOptions = registryAsked ? "" : NO_REGISTRY_OPTION;
   const lines: string[] = [];
   // Registry strings are remote data: control characters are removed first,
   // and a scan status that is not a string is read as none.
@@ -1078,15 +1104,15 @@ export function formatBatchResults(
     lines.push(...gateFailure);
     lines.push(divider("Out of scope (libraries)"));
     lines.push(outOfScopeNamesLine(unrelated));
-    lines.push(...notFoundLibrariesLines(unrelated));
+    lines.push(...notFoundLibrariesLines(unrelated, registryAsked));
     if (unknown.length > 0) {
-      lines.push(...unclassifiedSectionLines(unknown));
+      lines.push(...unclassifiedSectionLines(unknown, registryAsked));
     }
     lines.push(...typeMismatchSectionLines(excluded, opts.type));
     lines.push(divider("Next Steps"));
     lines.push(commandStep("General security scan:", "npx hackmyagent secure .", 24));
     if (unknown.length > 0) {
-      lines.push(...checkCommandSteps("Check an AI package:", unknown.map((r) => r.name), ecosystem, 24));
+      lines.push(...checkCommandSteps("Check an AI package:", unknown.map((r) => r.name), ecosystem, 24, checkOptions));
     }
     for (const command of mismatchCommands) {
       lines.push(`  ${chalk.cyan("Look up by type:")}         ${command}`);
@@ -1124,7 +1150,9 @@ export function formatBatchResults(
         lines.push(divider("Unclassified packages"));
         lines.push(
           chalk.dim(
-            "  These packages aren't registered as AI and aren't on the known-library allowlist."
+            registryAsked
+              ? "  These packages aren't registered as AI and aren't on the known-library allowlist."
+              : `  ${REGISTRY_NOT_ASKED}: these packages were not scanned and aren't on the known-library allowlist.`
           )
         );
         for (const pkg of unknown) {
@@ -1133,7 +1161,7 @@ export function formatBatchResults(
       }
       lines.push(...typeMismatchSectionLines(excluded, opts.type));
       lines.push(divider("Next Steps"));
-      lines.push(...checkCommandSteps("Classify individually:", unknown.map((r) => r.name), ecosystem, 23));
+      lines.push(...checkCommandSteps("Classify individually:", unknown.map((r) => r.name), ecosystem, 23, checkOptions));
       for (const command of mismatchCommands) {
         lines.push(`  ${chalk.cyan("Look up by type:")} ${command}`);
       }
@@ -1205,7 +1233,7 @@ export function formatBatchResults(
         "  " +
           name.padEnd(nameWidth) +
           chalk.dim("-".padEnd(typeWidth)) +
-          chalk.gray("NO DATA".padEnd(verdictWidth)) +
+          chalk.gray((registryAsked ? "NO DATA" : "NOT ASKED").padEnd(verdictWidth)) +
           chalk.dim("-".padEnd(levelWidth)) +
           chalk.dim("-".padEnd(scoreWidth)) +
           chalk.dim("-".padEnd(scanWidth)) +
@@ -1342,7 +1370,9 @@ export function formatBatchResults(
   if (notFound.length > 0) {
     lines.push(
       chalk.yellow.bold(
-        `  ${notFound.length} package(s) not found in registry:`
+        registryAsked
+          ? `  ${notFound.length} package(s) not found in registry:`
+          : `  ${notFound.length} package(s) not scanned (${REGISTRY_NOT_ASKED}):`
       )
     );
     for (const pkg of notFound) {
@@ -1371,12 +1401,12 @@ export function formatBatchResults(
       )
     );
     lines.push(outOfScopeNamesLine(unrelated));
-    lines.push(...notFoundLibrariesLines(unrelated));
+    lines.push(...notFoundLibrariesLines(unrelated, registryAsked));
   }
 
   // Unknown: packages we couldn't classify. Surface clearly.
   if (unknown.length > 0) {
-    lines.push(...unclassifiedSectionLines(unknown));
+    lines.push(...unclassifiedSectionLines(unknown, registryAsked));
   }
 
   lines.push(...typeMismatchSectionLines(excluded, opts.type));
@@ -1396,14 +1426,14 @@ export function formatBatchResults(
   const names = (rs: TrustAnswer[]): string[] => rs.map((r) => r.name);
   const steps: string[] = [];
   if (errorScans.length > 0) {
-    steps.push(...checkCommandSteps("Rescan errors:", names(errorScans), ecosystem));
+    steps.push(...checkCommandSteps("Rescan errors:", names(errorScans), ecosystem, undefined, checkOptions));
   }
   if (notFound.length > 0) {
     if (opts.scannedMissing !== true) {
       const file = opts.file !== undefined ? shellArg(stripControlCharacters(opts.file)) : "<file>";
       steps.push(commandStep("Scan missing:", `ai-trust audit ${file} --scan-missing`));
     }
-    steps.push(...checkCommandSteps("Check individual:", names(notFound), ecosystem));
+    steps.push(...checkCommandSteps("Check individual:", names(notFound), ecosystem, undefined, checkOptions));
   }
   if (belowThreshold.length > 0 || flaggedByVerdict.length > 0) {
     steps.push(
@@ -1411,11 +1441,13 @@ export function formatBatchResults(
         "Inspect flagged:",
         names([...belowThreshold, ...flaggedByVerdict]),
         ecosystem,
+        undefined,
+        checkOptions,
       ),
     );
   }
   if (unknown.length > 0) {
-    steps.push(...checkCommandSteps("Classify unknown:", names(unknown), ecosystem));
+    steps.push(...checkCommandSteps("Classify unknown:", names(unknown), ecosystem, undefined, checkOptions));
   }
   for (const command of mismatchCommands) {
     steps.push(`  ${chalk.cyan("Look up by type:")}   ${command}`);
