@@ -42,7 +42,7 @@ describe("config contribute command", () => {
   beforeEach(() => {
     tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "ai-trust-config-"));
     process.env.OPENA2A_HOME = tempHome;
-    _resetBackend(true);
+    _resetBackend();
     logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
     errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     savedExitCode = process.exitCode;
@@ -223,7 +223,7 @@ describe("contribution docs cite commands that exist", () => {
   beforeEach(() => {
     tempHome = fs.mkdtempSync(path.join(os.tmpdir(), "ai-trust-config-docs-"));
     process.env.OPENA2A_HOME = tempHome;
-    _resetBackend(true);
+    _resetBackend();
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
