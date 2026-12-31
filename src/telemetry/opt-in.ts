@@ -5,21 +5,19 @@
  * with the OpenA2A Registry. Uses a delayed consent tip shown
  * after the 3rd scan (non-interactive, no blocking prompts).
  *
- * Config/counting is delegated to @opena2a/shared (the canonical
- * source for ~/.opena2a/config.json). If @opena2a/shared is not
- * available at runtime, falls back to a local implementation.
+ * The choice, the scan count and the tip dismissal are kept in
+ * ~/.opena2a/config.json (or $OPENA2A_HOME/config.json), which this
+ * module reads and writes itself. It is the file, and these are the keys,
+ * that the other OpenA2A tools keep the same three values in.
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join, dirname } from "path";
 import { homedir } from "os";
-import { createRequire } from "node:module";
 import { checkCitation } from "../utils/cli-prefix.js";
 
-const require = createRequire(import.meta.url);
-
 // ---------------------------------------------------------------------------
-// Shared-library delegation with graceful fallback
+// The store: the config file
 // ---------------------------------------------------------------------------
 
 interface ConfigBackend {
@@ -35,49 +33,16 @@ interface ConfigBackend {
 let _backend: ConfigBackend | undefined;
 
 function resolveBackend(): ConfigBackend {
-  if (_backend) return _backend;
-
-  // When OPENA2A_HOME is set, always use local backend so the custom
-  // home directory is respected (important for testing and isolation).
-  if (!process.env.OPENA2A_HOME) {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      const shared = require("@opena2a/shared");
-      if (
-        typeof shared.isContributeEnabled === "function" &&
-        typeof shared.setContributeEnabled === "function" &&
-        typeof shared.incrementScanCount === "function" &&
-        typeof shared.shouldPromptContribute === "function" &&
-        typeof shared.dismissContributePrompt === "function"
-      ) {
-        _backend = {
-          isContributeEnabled: shared.isContributeEnabled,
-          setContributeEnabled: shared.setContributeEnabled,
-          incrementScanCount: shared.incrementScanCount,
-          getScanCount: shared.getScanCount || (() => 0),
-          shouldPromptContribute: shared.shouldPromptContribute,
-          dismissContributePrompt: shared.dismissContributePrompt,
-        };
-        return _backend;
-      }
-    } catch {
-      // @opena2a/shared not installed -- fall through to local backend
-    }
-  }
-
-  _backend = createLocalBackend();
+  if (!_backend) _backend = createLocalBackend();
   return _backend;
 }
-
-// ---------------------------------------------------------------------------
-// Local fallback (preserves original ai-trust behavior for environments
-// where @opena2a/shared is not installed)
-// ---------------------------------------------------------------------------
 
 interface Opena2aConfig {
   contribute?: {
     enabled?: boolean;
     consentedAt?: string | null;
+    /** Version of the consent text the choice answers. */
+    consentVersion?: string;
     /** When ai-trust last saved an explicit on/off choice. */
     decidedAt?: string;
   };
@@ -87,6 +52,9 @@ interface Opena2aConfig {
   };
   [key: string]: unknown;
 }
+
+/** Version of the consent text a recorded choice answers. */
+const CONSENT_VERSION = "1.0";
 
 function getConfigPath(): string {
   const home =
@@ -98,7 +66,12 @@ function readConfig(): Opena2aConfig {
   const configPath = getConfigPath();
   try {
     if (existsSync(configPath)) {
-      return JSON.parse(readFileSync(configPath, "utf-8"));
+      const parsed: unknown = JSON.parse(readFileSync(configPath, "utf-8"));
+      // Only a JSON object is a config. null, an array or a scalar reads as
+      // empty, like a file that is not JSON.
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Opena2aConfig;
+      }
     }
   } catch {
     // Corrupt config -- treat as empty
@@ -109,16 +82,34 @@ function readConfig(): Opena2aConfig {
 function writeConfig(config: Opena2aConfig): void {
   const configPath = getConfigPath();
   const dir = dirname(configPath);
-  mkdirSync(dir, { recursive: true });
+  // A directory created here holds the consent record: owner only.
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   writeFileSync(configPath, JSON.stringify(config, null, 2) + "\n", {
     mode: 0o600,
   });
 }
 
+/**
+ * The `key` section of `config`, for a writer to assign into. Only a JSON
+ * object is a section: a string, a number, true or an array is replaced with
+ * an empty one, since a scalar throws on assignment and JSON.stringify drops
+ * a named property set on an array.
+ */
+function writableSection<K extends "contribute" | "telemetry">(
+  config: Opena2aConfig,
+  key: K,
+): NonNullable<Opena2aConfig[K]> {
+  const held: unknown = config[key];
+  if (held === null || typeof held !== "object" || Array.isArray(held)) {
+    config[key] = {};
+  }
+  return config[key] as NonNullable<Opena2aConfig[K]>;
+}
+
 /** Cooldown for the consent tip: 30 days after dismissal. */
 const TIP_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** The consent tip is shown from this scan count on, as in @opena2a/shared. */
+/** The consent tip is shown from this scan count on, as in the other OpenA2A tools. */
 const TIP_SCAN_THRESHOLD = 3;
 
 function createLocalBackend(): ConfigBackend {
@@ -130,17 +121,23 @@ function createLocalBackend(): ConfigBackend {
 
     setContributeEnabled(enabled: boolean): void {
       const config = readConfig();
-      if (!config.contribute) config.contribute = {};
-      config.contribute.enabled = enabled;
+      const contribute = writableSection(config, "contribute");
+      contribute.enabled = enabled;
+      contribute.consentedAt = enabled ? new Date().toISOString() : null;
+      // A version the file already records is kept.
+      if (contribute.consentVersion === undefined) {
+        contribute.consentVersion = CONSENT_VERSION;
+      }
       writeConfig(config);
     },
 
     incrementScanCount(): number {
       const config = readConfig();
-      if (!config.telemetry) config.telemetry = {};
-      config.telemetry.scanCount = (config.telemetry.scanCount ?? 0) + 1;
+      const telemetry = writableSection(config, "telemetry");
+      const scanCount = (telemetry.scanCount ?? 0) + 1;
+      telemetry.scanCount = scanCount;
       writeConfig(config);
-      return config.telemetry.scanCount;
+      return scanCount;
     },
 
     getScanCount(): number {
@@ -150,10 +147,12 @@ function createLocalBackend(): ConfigBackend {
 
     shouldPromptContribute(): boolean {
       const config = readConfig();
-      // Already decided -- do not prompt
+      // Already decided -- do not prompt. An off with no mark of a choice
+      // (see hasUnmarkedOff) is what other tools fill in when they save the
+      // file, so it is not a decision and the tip is still due.
       if (
         config.contribute?.enabled === true ||
-        config.contribute?.enabled === false
+        (config.contribute?.enabled === false && !isUnmarkedOff(config))
       ) {
         return false;
       }
@@ -172,8 +171,8 @@ function createLocalBackend(): ConfigBackend {
 
     dismissContributePrompt(): void {
       const config = readConfig();
-      if (!config.telemetry) config.telemetry = {};
-      config.telemetry.contributePromptDismissedAt = new Date().toISOString();
+      writableSection(config, "telemetry").contributePromptDismissedAt =
+        new Date().toISOString();
       writeConfig(config);
     },
   };
@@ -198,14 +197,12 @@ export function readContributeChoice(): boolean | undefined {
   const backend = resolveBackend();
   const enabled = backend.isContributeEnabled();
   // If the user hasn't configured yet, return undefined (not false).
-  // The local backend returns true only if explicitly enabled;
-  // check the raw config to distinguish "not configured" from "opted out".
-  // The @opena2a/shared backend returns the saved value as it is, so only
-  // the boolean true is consent: a string such as "false" is not.
+  // The store returns true only for the boolean true: a string such as
+  // "true" is not consent. Check the raw config to distinguish
+  // "not configured" from "opted out".
   if (enabled === true) return true;
   // Check if there's an explicit choice saved
   const contribute = readConfig().contribute;
-  if (contribute?.enabled === true) return true;
   if (contribute?.enabled !== false) return undefined;
   if (recordEarlierNo()) return false;
   if (hasUnmarkedOff()) return undefined;
@@ -214,9 +211,10 @@ export function readContributeChoice(): boolean | undefined {
 
 /**
  * True when the config holds `enabled: false, consentedAt: null` with no
- * `decidedAt`. @opena2a/shared writes that pair as its defaults whenever it
- * saves the file, and hackmyagent saves it on every scan it runs, so on its
- * own it is not a choice. A choice saved through ai-trust carries
+ * `decidedAt`. @opena2a/shared, which opena2a-cli and hackmyagent before
+ * 0.34.0 save this file through, writes that pair as its defaults on every
+ * save, and that hackmyagent saved on every scan it ran, so on its own it is
+ * not a choice. A choice saved through ai-trust carries
  * `decidedAt`, but a "no" saved by ai-trust 0.7.6 does not. That "no" also
  * writes the dismissal timestamp, which the consent tip writes too from the
  * third counted scan on, so only earlierNoTime() tells some of them apart.
@@ -240,7 +238,7 @@ function isUnmarkedOff(config: Opena2aConfig): boolean {
  * and `config contribute off` before `decidedAt` did, writes the dismissal
  * timestamp at once. The consent tip writes it only once the scan count is
  * TIP_SCAN_THRESHOLD or more, in @opena2a/shared, in the bundled scanner and
- * in the local backend above. So an unmarked off with that timestamp and a
+ * in the store above. So an unmarked off with that timestamp and a
  * lower scan count was saved as a "no".
  */
 function earlierNoTime(config: Opena2aConfig): string | undefined {
@@ -264,7 +262,7 @@ export function recordEarlierNo(): boolean {
   const decidedAt = earlierNoTime(config);
   if (decidedAt === undefined) return false;
   try {
-    config.contribute = { ...config.contribute, decidedAt };
+    writableSection(config, "contribute").decidedAt = decidedAt;
     writeConfig(config);
   } catch {
     // A config that cannot be written still reads as that "no" in this run.
@@ -301,7 +299,7 @@ export function saveContributeChoice(enabled: boolean): void {
   // Mark the choice as made, so readContributeChoice() can tell a saved
   // "off" from the defaults other writers of this file fill in.
   const config = readConfig();
-  config.contribute = { ...config.contribute, decidedAt: new Date().toISOString() };
+  writableSection(config, "contribute").decidedAt = new Date().toISOString();
   writeConfig(config);
 }
 
@@ -329,15 +327,7 @@ export function recordScanAndMaybeShowTip(): string | null {
   ].join("\n");
 }
 
-/**
- * Reset the backend (for testing).
- * When forceLocal is true, skips @opena2a/shared resolution and uses the
- * local file-based backend. This allows tests to control config via
- * OPENA2A_HOME without the shared backend ignoring that env var.
- */
-export function _resetBackend(forceLocal = false): void {
+/** Reset the store (for testing). */
+export function _resetBackend(): void {
   _backend = undefined;
-  if (forceLocal) {
-    _backend = createLocalBackend();
-  }
 }

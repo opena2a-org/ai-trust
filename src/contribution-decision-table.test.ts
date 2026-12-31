@@ -324,33 +324,28 @@ const HOW_TO_SHARE = [
   `    ai-trust audit ${MANIFEST} --scan-missing --contribute`,
 ];
 
-const SEEDED = { decidedAt: SEEDED_AT };
-const SAVED_IN_RUN = { consentedAt: "<run>", decidedAt: "<run>" };
+/** The seeded contribute section of each saved value, which a run that saves no choice leaves as it is. */
+const seeded = (enabled: unknown) => ({ enabled, decidedAt: SEEDED_AT });
+/** A yes saved in the run with no contribute section in the file. */
+const SAVED_YES = { enabled: true, consentedAt: "<run>", consentVersion: "1.0", decidedAt: "<run>" };
+/** A yes saved in the run over a seeded section, whose two keys keep their places. */
+const SAVED_YES_OVER_SEEDED = {
+  enabled: true,
+  decidedAt: "<run>",
+  consentedAt: "<run>",
+  consentVersion: "1.0",
+};
 
-/** The config file as @opena2a/shared saves it. */
-function sharedFile(
-  enabled: unknown,
-  scanCount: number,
-  marks: { consentedAt?: string; decidedAt?: string } = {},
-): string {
+/**
+ * The config file as ai-trust saves it: the keys the file held and the ones
+ * the run set, and nothing else. Before ai-trust kept the store itself, each
+ * save also filled in the defaults of @opena2a/shared (`version`, `registry`,
+ * `llm`, `preferences`, and `contribute` and `telemetry` keys never set).
+ */
+function storeFile(contribute: Record<string, unknown> | null, scanCount: number): string {
   return (
-    JSON.stringify(
-      {
-        version: 1,
-        contribute: {
-          enabled,
-          consentedAt: marks.consentedAt ?? null,
-          consentVersion: "1.0",
-          ...(marks.decidedAt ? { decidedAt: marks.decidedAt } : {}),
-        },
-        registry: { url: "" },
-        llm: { enabled: false, consentedAt: null, consentVersion: "1.0" },
-        preferences: { rememberedChoices: {} },
-        telemetry: { scanCount, contributePromptDismissedAt: null },
-      },
-      null,
-      2,
-    ) + "\n"
+    JSON.stringify({ ...(contribute ? { contribute } : {}), telemetry: { scanCount } }, null, 2) +
+    "\n"
   );
 }
 
@@ -364,54 +359,54 @@ function sharedFile(
 type Row = [CommandName, Flag, Saved, Stdin, boolean, string[], string | null, string[]];
 const TABLE: Row[] = [
   // command, flag, saved, stdin, prompt, reached the registry, config after, lines
-  ["check", "--contribute", "absent", "terminal", false, PING_SUMMARY_AND_PUBLISH,sharedFile(false, 1), []],
-  ["check", "--contribute", "absent", "pipe", false, PING_SUMMARY_AND_PUBLISH,sharedFile(false, 1), []],
-  ["check", "--contribute", "true", "terminal", false, PING_SUMMARY_AND_PUBLISH, sharedFile(true, 1, SEEDED), []],
-  ["check", "--contribute", "true", "pipe", false, PING_SUMMARY_AND_PUBLISH, sharedFile(true, 1, SEEDED), []],
-  ["check", "--contribute", "false", "terminal", false, PING_SUMMARY_AND_PUBLISH,sharedFile(false, 1, SEEDED), []],
-  ["check", "--contribute", "false", "pipe", false, PING_SUMMARY_AND_PUBLISH,sharedFile(false, 1, SEEDED), []],
-  ["check", "--contribute", "\"true\"", "terminal", false, PING_SUMMARY_AND_PUBLISH,sharedFile("true", 1, SEEDED), []],
-  ["check", "--contribute", "\"true\"", "pipe", false, PING_SUMMARY_AND_PUBLISH,sharedFile("true", 1, SEEDED), []],
-  ["check", "--contribute", "\"false\"", "terminal", false, PING_SUMMARY_AND_PUBLISH,sharedFile("false", 1, SEEDED), []],
-  ["check", "--contribute", "\"false\"", "pipe", false, PING_SUMMARY_AND_PUBLISH,sharedFile("false", 1, SEEDED), []],
-  ["check", "--contribute", "invalid", "terminal", false, PING_SUMMARY_AND_PUBLISH,sharedFile(false, 1), []],
-  ["check", "--contribute", "invalid", "pipe", false, PING_SUMMARY_AND_PUBLISH,sharedFile(false, 1), []],
-  ["check", "--no-contribute", "absent", "terminal", false, NONE, sharedFile(false, 1), []],
-  ["check", "--no-contribute", "absent", "pipe", false, NONE, sharedFile(false, 1), []],
-  ["check", "--no-contribute", "true", "terminal", false, NONE, sharedFile(true, 1, SEEDED), []],
-  ["check", "--no-contribute", "true", "pipe", false, NONE, sharedFile(true, 1, SEEDED), []],
-  ["check", "--no-contribute", "false", "terminal", false, NONE, sharedFile(false, 1, SEEDED), []],
-  ["check", "--no-contribute", "false", "pipe", false, NONE, sharedFile(false, 1, SEEDED), []],
-  ["check", "--no-contribute", "\"true\"", "terminal", false, NONE, sharedFile("true", 1, SEEDED), []],
-  ["check", "--no-contribute", "\"true\"", "pipe", false, NONE, sharedFile("true", 1, SEEDED), []],
-  ["check", "--no-contribute", "\"false\"", "terminal", false, NONE, sharedFile("false", 1, SEEDED), []],
-  ["check", "--no-contribute", "\"false\"", "pipe", false, NONE, sharedFile("false", 1, SEEDED), []],
-  ["check", "--no-contribute", "invalid", "terminal", false, NONE, sharedFile(false, 1), []],
-  ["check", "--no-contribute", "invalid", "pipe", false, NONE, sharedFile(false, 1), []],
-  ["check", "none", "absent", "terminal", false, NONE, sharedFile(false, 1), []],
-  ["check", "none", "absent", "pipe", false, NONE, sharedFile(false, 1), []],
-  ["check", "none", "true", "terminal", false, PING_SUMMARY_AND_PUBLISH, sharedFile(true, 1, SEEDED), []],
-  ["check", "none", "true", "pipe", false, PING_SUMMARY_AND_PUBLISH, sharedFile(true, 1, SEEDED), []],
-  ["check", "none", "false", "terminal", false, NONE, sharedFile(false, 1, SEEDED), []],
-  ["check", "none", "false", "pipe", false, NONE, sharedFile(false, 1, SEEDED), []],
-  ["check", "none", "\"true\"", "terminal", false, NONE, sharedFile("true", 1, SEEDED), []],
-  ["check", "none", "\"true\"", "pipe", false, NONE, sharedFile("true", 1, SEEDED), []],
-  ["check", "none", "\"false\"", "terminal", false, NONE, sharedFile("false", 1, SEEDED), []],
-  ["check", "none", "\"false\"", "pipe", false, NONE, sharedFile("false", 1, SEEDED), []],
-  ["check", "none", "invalid", "terminal", false, NONE, sharedFile(false, 1), []],
-  ["check", "none", "invalid", "pipe", false, NONE, sharedFile(false, 1), []],
-  ["audit", "--contribute", "absent", "terminal", false, PING_SUMMARY_AND_PUBLISH,sharedFile(false, 1), []],
-  ["audit", "--contribute", "absent", "pipe", false, PING_SUMMARY_AND_PUBLISH,sharedFile(false, 1), []],
-  ["audit", "--contribute", "true", "terminal", false, PING_SUMMARY_AND_PUBLISH, sharedFile(true, 1, SEEDED), []],
-  ["audit", "--contribute", "true", "pipe", false, PING_SUMMARY_AND_PUBLISH, sharedFile(true, 1, SEEDED), []],
-  ["audit", "--contribute", "false", "terminal", false, PING_SUMMARY_AND_PUBLISH,sharedFile(false, 1, SEEDED), []],
-  ["audit", "--contribute", "false", "pipe", false, PING_SUMMARY_AND_PUBLISH,sharedFile(false, 1, SEEDED), []],
-  ["audit", "--contribute", "\"true\"", "terminal", false, PING_SUMMARY_AND_PUBLISH,sharedFile("true", 1, SEEDED), []],
-  ["audit", "--contribute", "\"true\"", "pipe", false, PING_SUMMARY_AND_PUBLISH,sharedFile("true", 1, SEEDED), []],
-  ["audit", "--contribute", "\"false\"", "terminal", false, PING_SUMMARY_AND_PUBLISH,sharedFile("false", 1, SEEDED), []],
-  ["audit", "--contribute", "\"false\"", "pipe", false, PING_SUMMARY_AND_PUBLISH,sharedFile("false", 1, SEEDED), []],
-  ["audit", "--contribute", "invalid", "terminal", false, PING_SUMMARY_AND_PUBLISH,sharedFile(false, 1), []],
-  ["audit", "--contribute", "invalid", "pipe", false, PING_SUMMARY_AND_PUBLISH,sharedFile(false, 1), []],
+  ["check", "--contribute", "absent", "terminal", false, PING_SUMMARY_AND_PUBLISH,storeFile(null, 1), []],
+  ["check", "--contribute", "absent", "pipe", false, PING_SUMMARY_AND_PUBLISH,storeFile(null, 1), []],
+  ["check", "--contribute", "true", "terminal", false, PING_SUMMARY_AND_PUBLISH, storeFile(seeded(true), 1), []],
+  ["check", "--contribute", "true", "pipe", false, PING_SUMMARY_AND_PUBLISH, storeFile(seeded(true), 1), []],
+  ["check", "--contribute", "false", "terminal", false, PING_SUMMARY_AND_PUBLISH,storeFile(seeded(false), 1), []],
+  ["check", "--contribute", "false", "pipe", false, PING_SUMMARY_AND_PUBLISH,storeFile(seeded(false), 1), []],
+  ["check", "--contribute", "\"true\"", "terminal", false, PING_SUMMARY_AND_PUBLISH,storeFile(seeded("true"), 1), []],
+  ["check", "--contribute", "\"true\"", "pipe", false, PING_SUMMARY_AND_PUBLISH,storeFile(seeded("true"), 1), []],
+  ["check", "--contribute", "\"false\"", "terminal", false, PING_SUMMARY_AND_PUBLISH,storeFile(seeded("false"), 1), []],
+  ["check", "--contribute", "\"false\"", "pipe", false, PING_SUMMARY_AND_PUBLISH,storeFile(seeded("false"), 1), []],
+  ["check", "--contribute", "invalid", "terminal", false, PING_SUMMARY_AND_PUBLISH,storeFile(null, 1), []],
+  ["check", "--contribute", "invalid", "pipe", false, PING_SUMMARY_AND_PUBLISH,storeFile(null, 1), []],
+  ["check", "--no-contribute", "absent", "terminal", false, NONE, storeFile(null, 1), []],
+  ["check", "--no-contribute", "absent", "pipe", false, NONE, storeFile(null, 1), []],
+  ["check", "--no-contribute", "true", "terminal", false, NONE, storeFile(seeded(true), 1), []],
+  ["check", "--no-contribute", "true", "pipe", false, NONE, storeFile(seeded(true), 1), []],
+  ["check", "--no-contribute", "false", "terminal", false, NONE, storeFile(seeded(false), 1), []],
+  ["check", "--no-contribute", "false", "pipe", false, NONE, storeFile(seeded(false), 1), []],
+  ["check", "--no-contribute", "\"true\"", "terminal", false, NONE, storeFile(seeded("true"), 1), []],
+  ["check", "--no-contribute", "\"true\"", "pipe", false, NONE, storeFile(seeded("true"), 1), []],
+  ["check", "--no-contribute", "\"false\"", "terminal", false, NONE, storeFile(seeded("false"), 1), []],
+  ["check", "--no-contribute", "\"false\"", "pipe", false, NONE, storeFile(seeded("false"), 1), []],
+  ["check", "--no-contribute", "invalid", "terminal", false, NONE, storeFile(null, 1), []],
+  ["check", "--no-contribute", "invalid", "pipe", false, NONE, storeFile(null, 1), []],
+  ["check", "none", "absent", "terminal", false, NONE, storeFile(null, 1), []],
+  ["check", "none", "absent", "pipe", false, NONE, storeFile(null, 1), []],
+  ["check", "none", "true", "terminal", false, PING_SUMMARY_AND_PUBLISH, storeFile(seeded(true), 1), []],
+  ["check", "none", "true", "pipe", false, PING_SUMMARY_AND_PUBLISH, storeFile(seeded(true), 1), []],
+  ["check", "none", "false", "terminal", false, NONE, storeFile(seeded(false), 1), []],
+  ["check", "none", "false", "pipe", false, NONE, storeFile(seeded(false), 1), []],
+  ["check", "none", "\"true\"", "terminal", false, NONE, storeFile(seeded("true"), 1), []],
+  ["check", "none", "\"true\"", "pipe", false, NONE, storeFile(seeded("true"), 1), []],
+  ["check", "none", "\"false\"", "terminal", false, NONE, storeFile(seeded("false"), 1), []],
+  ["check", "none", "\"false\"", "pipe", false, NONE, storeFile(seeded("false"), 1), []],
+  ["check", "none", "invalid", "terminal", false, NONE, storeFile(null, 1), []],
+  ["check", "none", "invalid", "pipe", false, NONE, storeFile(null, 1), []],
+  ["audit", "--contribute", "absent", "terminal", false, PING_SUMMARY_AND_PUBLISH,storeFile(null, 1), []],
+  ["audit", "--contribute", "absent", "pipe", false, PING_SUMMARY_AND_PUBLISH,storeFile(null, 1), []],
+  ["audit", "--contribute", "true", "terminal", false, PING_SUMMARY_AND_PUBLISH, storeFile(seeded(true), 1), []],
+  ["audit", "--contribute", "true", "pipe", false, PING_SUMMARY_AND_PUBLISH, storeFile(seeded(true), 1), []],
+  ["audit", "--contribute", "false", "terminal", false, PING_SUMMARY_AND_PUBLISH,storeFile(seeded(false), 1), []],
+  ["audit", "--contribute", "false", "pipe", false, PING_SUMMARY_AND_PUBLISH,storeFile(seeded(false), 1), []],
+  ["audit", "--contribute", "\"true\"", "terminal", false, PING_SUMMARY_AND_PUBLISH,storeFile(seeded("true"), 1), []],
+  ["audit", "--contribute", "\"true\"", "pipe", false, PING_SUMMARY_AND_PUBLISH,storeFile(seeded("true"), 1), []],
+  ["audit", "--contribute", "\"false\"", "terminal", false, PING_SUMMARY_AND_PUBLISH,storeFile(seeded("false"), 1), []],
+  ["audit", "--contribute", "\"false\"", "pipe", false, PING_SUMMARY_AND_PUBLISH,storeFile(seeded("false"), 1), []],
+  ["audit", "--contribute", "invalid", "terminal", false, PING_SUMMARY_AND_PUBLISH,storeFile(null, 1), []],
+  ["audit", "--contribute", "invalid", "pipe", false, PING_SUMMARY_AND_PUBLISH,storeFile(null, 1), []],
   ["audit", "--no-contribute", "absent", "terminal", false, NONE, savedFile("absent"), []],
   ["audit", "--no-contribute", "absent", "pipe", false, NONE, savedFile("absent"), []],
   ["audit", "--no-contribute", "true", "terminal", false, NONE, savedFile("true"), []],
@@ -424,17 +419,17 @@ const TABLE: Row[] = [
   ["audit", "--no-contribute", "\"false\"", "pipe", false, NONE, savedFile("\"false\""), []],
   ["audit", "--no-contribute", "invalid", "terminal", false, NONE, savedFile("invalid"), []],
   ["audit", "--no-contribute", "invalid", "pipe", false, NONE, savedFile("invalid"), []],
-  ["audit", "none", "absent", "terminal", true, SUMMARY_AND_PUBLISH, sharedFile(true, 1, SAVED_IN_RUN), ASKED],
+  ["audit", "none", "absent", "terminal", true, SUMMARY_AND_PUBLISH, storeFile(SAVED_YES, 1), ASKED],
   ["audit", "none", "absent", "pipe", false, NONE, savedFile("absent"), HOW_TO_SHARE],
-  ["audit", "none", "true", "terminal", false, PING_SUMMARY_AND_PUBLISH, sharedFile(true, 1, SEEDED), []],
-  ["audit", "none", "true", "pipe", false, PING_SUMMARY_AND_PUBLISH, sharedFile(true, 1, SEEDED), []],
+  ["audit", "none", "true", "terminal", false, PING_SUMMARY_AND_PUBLISH, storeFile(seeded(true), 1), []],
+  ["audit", "none", "true", "pipe", false, PING_SUMMARY_AND_PUBLISH, storeFile(seeded(true), 1), []],
   ["audit", "none", "false", "terminal", false, NONE, savedFile("false"), []],
   ["audit", "none", "false", "pipe", false, NONE, savedFile("false"), HOW_TO_SHARE],
-  ["audit", "none", "\"true\"", "terminal", true, SUMMARY_AND_PUBLISH, sharedFile(true, 1, SAVED_IN_RUN), ASKED],
+  ["audit", "none", "\"true\"", "terminal", true, SUMMARY_AND_PUBLISH, storeFile(SAVED_YES_OVER_SEEDED, 1), ASKED],
   ["audit", "none", "\"true\"", "pipe", false, NONE, savedFile("\"true\""), HOW_TO_SHARE],
-  ["audit", "none", "\"false\"", "terminal", true, SUMMARY_AND_PUBLISH, sharedFile(true, 1, SAVED_IN_RUN), ASKED],
+  ["audit", "none", "\"false\"", "terminal", true, SUMMARY_AND_PUBLISH, storeFile(SAVED_YES_OVER_SEEDED, 1), ASKED],
   ["audit", "none", "\"false\"", "pipe", false, NONE, savedFile("\"false\""), HOW_TO_SHARE],
-  ["audit", "none", "invalid", "terminal", true, SUMMARY_AND_PUBLISH, sharedFile(true, 1, SAVED_IN_RUN), ASKED],
+  ["audit", "none", "invalid", "terminal", true, SUMMARY_AND_PUBLISH, storeFile(SAVED_YES, 1), ASKED],
   ["audit", "none", "invalid", "pipe", false, NONE, savedFile("invalid"), HOW_TO_SHARE],
 ];
 

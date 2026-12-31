@@ -37,12 +37,13 @@ registry, including anything it writes into its own output, are in scope here.
 ## Scanning this repository
 
 `hackmyagent secure . --ci --no-registry --no-contribute --format json`, run from the repository
-root with the `hackmyagent` 0.33.2 that `package.json` pins, reports one failed check: MEDIUM
+root with the `hackmyagent` 0.34.0 that `package.json` pins, reports one failed check: MEDIUM
 `AIM-001` ("Agent project has no identity declaration file") on `package.json`, with a score of
 95/100. The check fires when no `agent-card.json`, `agent.json` or `aim.json` (at the root or under
-`.well-known/`) exists and a `package.json` keyword contains `agent` or `a2a`.
+`.well-known/`) exists and a `package.json` keyword, split at hyphens, underscores, dots, slashes
+and spaces, has `agent`, `agents`, `agentic` or `a2a` as one of its parts.
 
-Trigger keywords: `a2a`, `ai-agent`, `opena2a`
+Trigger keywords: `a2a`, `ai-agent`
 
 The finding does not apply to this repository. `ai-trust` is a command-line tool that queries the
 registry and runs the scanner locally; it is not an agent. Its source starts no server and
