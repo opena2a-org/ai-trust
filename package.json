@@ -25,6 +25,7 @@
     "test:coverage": "vitest run --coverage",
     "release-smoke:corpus": "tsx scripts/release-smoke-corpus.ts",
     "audit:consumer": "node scripts/audit-consumer-resolution.mjs",
+    "proof:shared-tarball": "node scripts/proof-shared-tarball.mjs",
     "docs:links": "node scripts/docs-links.mjs",
     "docs:capture": "node scripts/docs-capture.mjs"
   },
