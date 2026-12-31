@@ -27,10 +27,12 @@ export {
 export {
   decideContribution,
   SHARE_QUESTION,
+  SHARE_WORDS,
   type ContributionCommand,
   type ContributionDecision,
   type ContributionInputs,
   type ContributionLine,
+  type ShareAnswer,
 } from "./decision.js";
 
 export { shareScans, type SharedScan } from "./share.js";
