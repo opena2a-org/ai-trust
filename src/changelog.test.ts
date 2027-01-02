@@ -202,6 +202,51 @@ describe("CHANGELOG.md", () => {
     expect(entry).toContain("`packageId`");
   });
 
+  // STATUS.md says semver is honoured, and 0.7.6, a patch release, went out
+  // with a breaking change (the case above). An entry under a release's
+  // heading says the change shipped in that release, so a section with an
+  // entry whose title calls a change breaking, or with one of the two entries
+  // below, raises the minor or the major number over the section under it.
+  // The two were written after 0.7.6 and shipped in 0.8.0: what `batch --json`
+  // gives for a name the registry does not have, and the Node.js releases in
+  // `engines`, which its entry does not call breaking in as many words.
+  it("ships each breaking change written after 0.7.6 in a release that raises the minor or the major number", () => {
+    const lines = CHANGELOG.split("\n");
+    const sections = sectionHeadings.map((heading) => {
+      const start = lines.indexOf(heading);
+      const end = lines.findIndex((line, i) => i > start && line.startsWith("## "));
+      return { heading, entries: lines.slice(start + 1, end === -1 ? undefined : end).filter((line) => line.startsWith("- ")) };
+    });
+    const sectionOf = (entry: RegExp) => sections.filter((s) => s.entries.some((line) => entry.test(line))).map((s) => s.heading);
+    const raisesMinorOrMajor = (heading: string): boolean => {
+      const below = releaseHeadings[releaseHeadings.indexOf(heading) + 1];
+      if (!RELEASE_HEADING.test(heading) || below === undefined) return false;
+      const [major, minor] = versionOf(heading);
+      const [majorBelow, minorBelow] = versionOf(below);
+      return major > majorBelow || (major === majorBelow && minor > minorBelow);
+    };
+
+    // The title of an entry is its bold lead: "- **...**".
+    const CALLED_BREAKING = /^- \*\*(?:(?!\*\*).)*\bbreaking change\b/;
+    const called = sectionOf(CALLED_BREAKING).filter((heading) => heading !== "## Unreleased");
+    expect(called.map((heading) => heading.slice(0, "## 0.8.0 ".length))).toContain("## 0.8.0 ");
+    for (const heading of called) {
+      expect(raisesMinorOrMajor(heading), `${heading} has an entry that calls a change breaking and is a patch release`).toBe(true);
+    }
+
+    const WRITTEN_AFTER_0_7_6 = {
+      "batch --json for a name the registry does not have":
+        /^- \*\*`batch --json` gives a name the registry does not have as its `name` and `"found": false` alone, a breaking change/,
+      "the Node.js releases in engines": /`engines` is `>=20\.19\.0 <21 \|\| >=22\.12\.0`, where `0\.7\.6` declared `>=18\.0\.0`/,
+    };
+    for (const [what, entry] of Object.entries(WRITTEN_AFTER_0_7_6)) {
+      const shippedIn = sectionOf(entry);
+      expect(shippedIn, `the entry on ${what} stands in one section`).toHaveLength(1);
+      expect(shippedIn[0], `the entry on ${what}`).toMatch(/^## 0\.8\.0 \(/);
+      expect(raisesMinorOrMajor(shippedIn[0]), `${shippedIn[0]} holds the entry on ${what}`).toBe(true);
+    }
+  });
+
   // The rule for released sections is set out at the top of this file; the
   // case above and the whole-changelog check in src/doc-citations.test.ts
   // depend on it. The case above gave a contrary reason for reading above
