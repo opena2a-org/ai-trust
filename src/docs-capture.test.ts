@@ -27,6 +27,7 @@ import {
   readmeSample,
   sha256,
 } from "../scripts/docs-capture.mjs";
+import { WHY_ONE_BEHIND, recordableVersions } from "../scripts/lib/recorded-version.mjs";
 
 const ROOT = resolve(__dirname, "..");
 const SCRIPT = join(ROOT, "scripts/docs-capture.mjs");
@@ -51,7 +52,7 @@ const digests = (root: string) => WRITTEN.map((rel) => sha256(readFileSync(join(
 function scratchRoot(stub?: string): string {
   const root = mkdtempSync(join(scratch, "root-"));
   mkdirSync(join(root, "docs/captures"), { recursive: true });
-  for (const rel of ["package.json", ...WRITTEN]) copyFileSync(join(ROOT, rel), join(root, rel));
+  for (const rel of ["package.json", "CHANGELOG.md", ...WRITTEN]) copyFileSync(join(ROOT, rel), join(root, rel));
   if (stub === undefined) {
     symlinkSync(join(ROOT, "dist"), join(root, "dist"));
   } else {
@@ -85,7 +86,7 @@ function git(cwd: string, ...args: string[]): string {
 function gitRoot(): { root: string; head: string } {
   const root = scratchRoot();
   git(root, "init", "-q");
-  git(root, "add", "--", "package.json", ...WRITTEN);
+  git(root, "add", "--", "package.json", "CHANGELOG.md", ...WRITTEN);
   git(root, "commit", "-q", "-m", "copies");
   return { root, head: git(root, "rev-parse", "HEAD") };
 }
@@ -145,10 +146,10 @@ describe("the committed quick-start capture", () => {
     expect(checkCapture(ROOT)).toEqual([]);
   });
 
-  it("is recorded as a run of the README's first command by the version in package.json", () => {
+  it("is recorded as a run of the README's first command by the version in package.json, or the release before it", () => {
     const sidecar = JSON.parse(read(ROOT, SIDECAR));
     expect(sidecar.command).toBe(COMMAND);
-    expect(sidecar.artifact.version).toBe(VERSION);
+    expect(recordableVersions(read(ROOT, "CHANGELOG.md"), VERSION), WHY_ONE_BEHIND).toContain(sidecar.artifact.version);
     expect(sidecar.exitCode).toBe(0);
   });
 
@@ -213,6 +214,21 @@ describe("docs:capture --check reports a hand edit", () => {
     writeFileSync(join(root, "package.json"), JSON.stringify({ ...pkg, version: "0.0.0-not-captured" }));
 
     expect(checkCapture(root)).toEqual([expect.stringContaining('package.json holds 0.0.0-not-captured')]);
+  });
+
+  it("to the version in package.json, once the capture is two releases behind it, not one", () => {
+    const root = scratchRoot();
+    const recorded = JSON.parse(read(root, SIDECAR)).artifact.version;
+    const pkg = JSON.parse(read(root, "package.json"));
+    writeFileSync(join(root, "package.json"), JSON.stringify({ ...pkg, version: "99.1.0" }));
+
+    writeFileSync(join(root, "CHANGELOG.md"), `## Unreleased\n\n## 99.1.0\n\n## ${recorded}\n`);
+    expect(checkCapture(root)).toEqual([]);
+
+    writeFileSync(join(root, "CHANGELOG.md"), `## Unreleased\n\n## 99.1.0\n\n## 99.0.0\n\n## ${recorded}\n`);
+    expect(checkCapture(root)).toEqual([
+      expect.stringContaining(`records version "${recorded}" and package.json holds 99.1.0 (the release before it is 99.0.0)`),
+    ]);
   });
 });
 

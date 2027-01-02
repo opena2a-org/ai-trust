@@ -25,6 +25,7 @@ import type { AddressInfo } from "node:net";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { headingVersions } from "../scripts/lib/recorded-version.mjs";
 
 const ROOT = resolve(__dirname, "..");
 const CLI_PATH = join(ROOT, "dist/index.js");
@@ -343,14 +344,25 @@ describe("docs cite only registered ai-trust commands and flags", () => {
     return problems;
   }
 
-  /** The `## Unreleased` section of CHANGELOG.md. */
-  function unreleasedChangelog(): string {
-    const text = readDoc("CHANGELOG.md");
+  /** The `## Unreleased` section of a changelog. */
+  function unreleasedSection(text: string): string {
     const start = text.search(/^## Unreleased[ \t]*$/m);
     if (start < 0) return "";
     const section = text.slice(start).replace(/^[^\n]*\n/, "");
     const end = section.search(/^## /m);
     return end < 0 ? section : section.slice(0, end);
+  }
+
+  /**
+   * Whether the `## Unreleased` section holds what it must: a `### ` heading.
+   * It may be empty only right after a release change, when the heading
+   * directly below it is the version in package.json.
+   */
+  function unreleasedIsFilled(text: string, version: string): boolean {
+    const section = unreleasedSection(text);
+    if (/^### /m.test(section)) return true;
+    const at = [...text.matchAll(/^## (.*)$/gm)].findIndex(([, title]) => title.trim() === "Unreleased");
+    return at !== -1 && section.trim() === "" && headingVersions(text)[at + 1] === version;
   }
 
   it("each cited subcommand and flag appears in the CLI help", async () => {
@@ -371,14 +383,29 @@ describe("docs cite only registered ai-trust commands and flags", () => {
   }, 60000);
 
   it("the Unreleased changelog section cites only registered subcommands and flags", async () => {
-    const section = unreleasedChangelog();
-    expect(section).toMatch(/^### /m);
+    const changelog = readDoc("CHANGELOG.md");
+    const { version } = JSON.parse(readDoc("package.json")) as { version: string };
+    const section = unreleasedSection(changelog);
+    expect(
+      unreleasedIsFilled(changelog, version),
+      `Unreleased needs a "### " heading; it may be empty only directly above the section of ${version}, the version in package.json`,
+    ).toBe(true);
     const problems = [
       ...(await shellBlockProblems("CHANGELOG.md (Unreleased)", section)),
       ...(await inlineProblems("CHANGELOG.md (Unreleased)", section)),
     ];
     expect(problems).toEqual([]);
   }, 60000);
+
+  it("the Unreleased changelog section may be empty only directly above the version in package.json", () => {
+    const changelog = (unreleased: string) => `# Changelog\n\n## Unreleased\n${unreleased}\n## 1.1.0 (2026-02-01)\n\n### Fixed\n\n## 1.0.0 (2026-01-01)\n`;
+    expect(unreleasedIsFilled(changelog(""), "1.1.0")).toBe(true);
+    expect(unreleasedIsFilled(changelog("\n### Fixed\n"), "1.2.0")).toBe(true);
+    // Empty above an older version, text with no `### ` heading, and no section at all.
+    expect(unreleasedIsFilled(changelog(""), "1.2.0")).toBe(false);
+    expect(unreleasedIsFilled(changelog("\n- An entry.\n"), "1.1.0")).toBe(false);
+    expect(unreleasedIsFilled("# Changelog\n\n## 1.1.0 (2026-02-01)\n", "1.1.0")).toBe(false);
+  });
 
   it("flags an option a command rejects when a changelog entry cites it", async () => {
     // `audit` has --scan-missing; --scan-if-missing belongs to `check`.

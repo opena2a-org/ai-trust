@@ -22,7 +22,8 @@
  * --check writes nothing and reports where the three files disagree: a
  * capture whose size or SHA-256 differs from its record, a record whose
  * command, version or exit code is not the README's first command, the
- * version in package.json and 0, and a README sample that is not the
+ * version in package.json or the release before it in CHANGELOG.md (see
+ * scripts/lib/recorded-version.mjs) and 0, and a README sample that is not the
  * capture's lines. When the root is the top of a git work tree, it also
  * reports a record whose commit is not a full commit hash naming HEAD or an
  * ancestor of it. It leaves that commit unchecked, and says so on stdout,
@@ -42,6 +43,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { recordableVersions } from "./lib/recorded-version.mjs";
 
 export const COMMAND = "npx ai-trust check @modelcontextprotocol/server-filesystem --no-scan";
 export const CAPTURE = "docs/captures/quick-start.txt";
@@ -205,8 +207,11 @@ export function checkCapture(root, notes = []) {
   if (sidecar.command !== COMMAND) {
     problems.push(`${SIDECAR} records the command "${sidecar.command}", not the README's first command "${COMMAND}"`);
   }
-  if (sidecar.artifact?.version !== version) {
-    problems.push(`${SIDECAR} records version ${shown(sidecar.artifact?.version)} and package.json holds ${version}; ${RECAPTURE}`);
+  // Without a changelog no release before this one is known, so only `version` may be recorded.
+  const allowed = recordableVersions(readText(root, "CHANGELOG.md").text ?? "", version);
+  if (!allowed.includes(sidecar.artifact?.version)) {
+    const before = allowed.length > 1 ? ` (the release before it is ${allowed[1]})` : "";
+    problems.push(`${SIDECAR} records version ${shown(sidecar.artifact?.version)} and package.json holds ${version}${before}; ${RECAPTURE}`);
   }
   const commit = checkRecordedCommit(root, sidecar.artifact?.commit);
   if (commit.problem) problems.push(commit.problem);
