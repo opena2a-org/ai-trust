@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.8.0 (2027-01-02)
+
 ### Security
 
 - **`@opena2a/shared` is no longer a dependency; ai-trust keeps the contribution choice, the scan count and the tip dismissal in `~/.opena2a/config.json` itself.** `@opena2a/shared` 0.1.2 asks for `zod` `^3.24.0`, which cannot take the `zod` 4.6.6 that fixes [GHSA-mrhx-c7xc-m3w5](https://github.com/advisories/GHSA-mrhx-c7xc-m3w5) (high), so every install of ai-trust carried that advisory. ai-trust loaded the package for one thing, reading and saving those three values, and used its own code for them only when `OPENA2A_HOME` was set; it now uses its own code always, as `hackmyagent` 0.34.0 does. The file and the keys are the ones the package used (`contribute.enabled`, `telemetry.scanCount`, `telemetry.contributePromptDismissedAt` in `config.json` under `~/.opena2a`, or under `OPENA2A_HOME` when it is set), so a choice saved before reads the same: a saved yes is a yes, a saved no is a no, and with no file nothing is shared. A save now writes the keys it sets and leaves out the defaults the package filled in on every save (`version`, `registry`, `llm`, `preferences`); a saved choice still records `consentedAt` (the time of a yes, `null` for a no) and `consentVersion`. The tip about sharing is not printed again after a saved no; through the package it came back 30 days after the no was saved. A `config.json` that holds `null`, a list or a bare value reads as no choice, and a `contribute` or `telemetry` value that is not an object no longer stops a save.

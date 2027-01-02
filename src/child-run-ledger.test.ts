@@ -145,6 +145,7 @@ const LEDGER: Record<string, Row> = {
   "src/scan-ping-exit.test.ts": { places: 2, starts: "npm pack; the CLI", why: ["outside"] },
   "src/tape-commands.test.ts": { places: 1, starts: "the CLI, for --help", why: ["outside"] },
   "src/telemetry-exit-cap.test.ts": { places: 2, starts: "the CLI", why: ["outside"] },
+  "src/unasked-check-sends-nothing.test.ts": { places: 2, starts: "npm pack once; the CLI with the real scanner, once per cell", why: ["outside"] },
   "src/usage-do-not-track.test.ts": { places: 1, starts: "the CLI", why: ["outside"] },
   "src/version-stream-split.test.ts": { places: 1, starts: "the CLI", why: ["outside"] },
 };
