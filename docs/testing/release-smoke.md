@@ -17,11 +17,14 @@ cd ai-trust
 git status                # clean, or only the branch you intend to ship
 npm ci                    # lockfile valid
 npm run build             # zero output, zero errors
-npm run docs:capture      # re-captures the README's first command from this build; commit the three files it writes
+npm run docs:capture -- --check  # exit 0: the capture, its record and the README sample agree
 npm test                  # all green
 npx vitest list | wc -l   # test count; must not be lower than on the last release tag
 npm run docs:links        # exit 0: each URL the docs and the CLI cite resolves
 ```
+
+Make the recording (`docs/vhs/record-check.sh`) and the capture (`npm run docs:capture`) again AFTER the publish, as the first change after a release.
+Until then the README caption names the version it was recorded with, which may be the release before this one and no older.
 
 Fail the release if any step is red, or if the test count dropped since the last
 release tag without a changelog line saying which tests were removed and why.

@@ -9,9 +9,11 @@
  * agreement, so a change to any one of them without a new render fails here:
  * - the sidecar opens with the demo-sidecar/2 keys, in order; the keys the
  *   render wrote before that schema follow them;
- * - the sidecar's version is the version in package.json, and the build is
- *   that version as published on npm (prerelease false): only a release
- *   render is embedded;
+ * - the sidecar, the narration file and the README caption name one version:
+ *   the version in package.json, or the release before it in CHANGELOG.md,
+ *   because a release render needs a published package and the release change
+ *   comes before the publish. The build is that version as published on npm
+ *   (prerelease false): only a release render is embedded;
  * - the commands the tape types on screen are the sidecar's commands and the
  *   text capture's commands, in order;
  * - the tape, the GIF, the fixture and the VHS patch hash to what the sidecar
@@ -32,6 +34,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import { WHY_ONE_BEHIND, recordedVersionProblems } from "../scripts/lib/recorded-version.mjs";
 
 const ROOT = resolve(__dirname, "..");
 const SIDECAR_PATH = "docs/vhs/check.json";
@@ -238,9 +241,15 @@ const embedStart = readme.findIndex((line) => line.trim() === EMBED_START);
 const embedEnd = readme.findIndex((line) => line.trim() === EMBED_END);
 
 describe(`${SIDECAR_PATH} pins the recording to the build`, () => {
-  it("records the version in package.json", () => {
+  it("records the version in package.json, or the release before it, as the narration and the README caption do", () => {
     expect(sidecar.tool).toBe(manifest.name);
-    expect(sidecar.version).toBe(manifest.version);
+    const caption = readme.slice(embedStart, embedEnd).find((line) => line.startsWith("Recorded with "));
+    const places = {
+      [SIDECAR_PATH]: sidecar.version,
+      [NARRATION]: narration?.version,
+      "the README caption": caption?.match(/^Recorded with \S+ (\S+) on /)?.[1],
+    };
+    expect(recordedVersionProblems(places, read("CHANGELOG.md"), manifest.version), WHY_ONE_BEHIND).toEqual([]);
   });
 
   it("names the build it ran: a published integrity or the commit it was packed from", () => {
@@ -304,6 +313,32 @@ describe(`${SIDECAR_PATH} pins the recording to the build`, () => {
   it("the MP4 was remuxed with its index first (faststart), and is not committed", () => {
     expect(sidecar.outputs.mp4.faststart).toBe(true);
     expect(sidecar.outputs.mp4.committed).toBe(false);
+  });
+});
+
+describe("the version a recording names may lag by exactly one release", () => {
+  const changelog = "# Changelog\n\n## Unreleased\n\n## 2.0.0 (2026-03-01)\n\n## 1.1.0 (2026-02-01)\n\n## 1.0.0 (2026-01-01)\n";
+  const all = (version: string) => ({ sidecar: version, narration: version, caption: version });
+
+  it("accepts the version in package.json and the release before it", () => {
+    expect(recordedVersionProblems(all("2.0.0"), changelog, "2.0.0")).toEqual([]);
+    expect(recordedVersionProblems(all("1.1.0"), changelog, "2.0.0")).toEqual([]);
+  });
+
+  it("refuses a version two releases behind, a later one, and any other when package.json's version has no heading", () => {
+    const refused = (version: string) =>
+      ["sidecar", "narration", "caption"].map((place) => expect.stringContaining(`${place} names ${version}, not `));
+    expect(recordedVersionProblems(all("1.0.0"), changelog, "2.0.0")).toEqual(refused("1.0.0"));
+    expect(recordedVersionProblems(all("2.0.0"), changelog, "1.1.0")).toEqual(refused("2.0.0"));
+    expect(recordedVersionProblems(all("2.0.0"), changelog, "2.1.0")).toEqual(refused("2.0.0"));
+  });
+
+  it("refuses places that name different versions, each of them one a recording may name", () => {
+    for (const place of ["sidecar", "narration", "caption"]) {
+      expect(recordedVersionProblems({ ...all("1.1.0"), [place]: "2.0.0" }, changelog, "2.0.0"), place).toEqual([
+        expect.stringContaining("the places name different versions"),
+      ]);
+    }
   });
 });
 
